@@ -1,10 +1,10 @@
 # Primary/replica read-write routing with lag awareness and read-your-writes stickiness.
 from __future__ import annotations
 
+import math
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-import math
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
