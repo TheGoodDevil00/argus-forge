@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "config": {
+    "failure_threshold": 2,
+    "recovery_timeout_seconds": 10.0,
+    "success_threshold": 2,
+    "half_open_max_calls": 1
+  },
+  "steps": [
+    { "action": "call", "outcome": "permanent_error", "expected_allowed": true, "expected_state": "CLOSED" },
+    { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "CLOSED" },
+    { "action": "call", "outcome": "ok", "expected_allowed": true, "expected_state": "CLOSED" },
+    { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "CLOSED" },
+    { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "OPEN" },
+    { "action": "call", "outcome": "ok", "expected_allowed": false, "expected_state": "OPEN" },
+    { "action": "advance", "seconds": 9.0, "expected_state": "OPEN" },
+    { "action": "advance", "seconds": 1.0, "expected_state": "HALF_OPEN" },
+    { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "OPEN" },
+    { "action": "advance", "seconds": 10.0, "expected_state": "HALF_OPEN" },
+    { "action": "call", "outcome": "ok", "expected_allowed": true, "expected_state": "HALF_OPEN" },
+    { "action": "call", "outcome": "ok", "expected_allowed": true, "expected_state": "CLOSED" }
+  ]
+}
