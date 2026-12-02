@@ -1,6 +1,7 @@
 # Unit tests for argus_forge.core modules.
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import math
@@ -17,7 +18,7 @@ from argus_forge.core.errors import (
     RetryExhaustedError,
 )
 from argus_forge.core.lifecycle import HealthReport, HealthStatus, LifecycleManager
-from argus_forge.core.logging import configure_logging, get_logger
+from argus_forge.core.logging import configure_async_logging, configure_logging, get_logger
 from argus_forge.core.metrics import NOOP_METRICS, measure_duration
 from argus_forge.core.settings import CoreSettings, EnvReader, SecretStr
 from argus_forge.testing.fakes import FakeClock, FakeMetrics
@@ -54,14 +55,14 @@ def test_context_deadlines_and_cancellation() -> None:
         parent.check_active(clock=clock)
 
 
-async def test_lifecycle_rollback_and_lifo_stop() -> None:
+async def test_lifecycle_rollback_cancellation_and_health_timeout() -> None:
     events: list[str] = []
 
     class Comp:
-        def __init__(self, name: str, *, fail_start: bool = False, fail_stop: bool = False) -> None:
+        def __init__(self, name: str, *, hang_start: bool = False, hang_health: bool = False) -> None:
             self._name = name
-            self._fail_start = fail_start
-            self._fail_stop = fail_stop
+            self._hang_start = hang_start
+            self._hang_health = hang_health
 
         @property
         def name(self) -> str:
@@ -69,24 +70,34 @@ async def test_lifecycle_rollback_and_lifo_stop() -> None:
 
         async def start(self) -> None:
             events.append(f"start:{self._name}")
-            if self._fail_start:
-                raise RuntimeError("boom")
+            if self._hang_start:
+                await asyncio.sleep(5.0)
 
         async def stop(self) -> None:
             events.append(f"stop:{self._name}")
-            if self._fail_stop:
-                raise RuntimeError("stop boom")
 
         async def health_check(self) -> HealthReport:
+            if self._hang_health:
+                await asyncio.sleep(5.0)
             return HealthReport(name=self._name, status=HealthStatus.HEALTHY)
 
-    mgr = LifecycleManager([Comp("db"), Comp("worker", fail_start=True)])
-    with pytest.raises(RuntimeError):
-        await mgr.start_all()
+    # CancelledError during boot must still roll back already-started components.
+    mgr = LifecycleManager([Comp("db"), Comp("worker", hang_start=True)])
+    boot_task = asyncio.create_task(mgr.start_all())
+    await asyncio.sleep(0.02)
+    boot_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await boot_task
     assert events == ["start:db", "start:worker", "stop:db"]
 
+    # Hung health checks must time out cleanly into UNHEALTHY instead of blocking forever.
+    mgr2 = LifecycleManager([Comp("ok"), Comp("stuck", hang_health=True)], health_timeout_seconds=0.02)
+    reports = await mgr2.health_check_all()
+    assert reports["ok"].status == HealthStatus.HEALTHY
+    assert reports["stuck"].status == HealthStatus.UNHEALTHY
 
-def test_settings_logging_and_metrics() -> None:
+
+def test_settings_logging_async_filter_and_metrics() -> None:
     sec = SecretStr("top-secret")
     assert str(sec) == "***"
     assert repr(sec) == "SecretStr('***')"
@@ -104,6 +115,17 @@ def test_settings_logging_and_metrics() -> None:
     row = json.loads(buf.getvalue().strip())
     assert row["correlation_id"] == "c-42"
     assert row["fields"] == {"n": 1}
+
+    # Async QueueListener runs formatting on a background thread; correlation_id must still be preserved.
+    async_buf = io.StringIO()
+    async_logger, listener = configure_async_logging(level="INFO", stream=async_buf, clock=FakeClock())
+    try:
+        with use_context(OperationContext.create(correlation_id="bg-99")):
+            async_logger.info("queued")
+    finally:
+        listener.stop()
+    async_row = json.loads(async_buf.getvalue().strip())
+    assert async_row["correlation_id"] == "bg-99"
 
     NOOP_METRICS.increment("noop")
     fm = FakeMetrics()
