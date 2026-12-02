@@ -1,8 +1,10 @@
 from __future__ import annotations
+
+import math
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
-import math
 from typing import TypeVar
+
 from argus_forge.core.clock import DEFAULT_CLOCK, Clock
 from argus_forge.core.errors import ArgusError, CircuitOpenError, ConfigurationError
 from argus_forge.core.logging import get_logger
