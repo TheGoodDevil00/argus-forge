@@ -1,4 +1,4 @@
-# Bounded multi-stage async pipelines with end-to-end backpressure and clean cancellation.
+# Bounded multi-stage async pipelines with abort-safe backpressure and clean cancellation.
 from __future__ import annotations
 
 import asyncio
@@ -11,6 +11,15 @@ InT = TypeVar("InT")
 OutT = TypeVar("OutT")
 
 _END = object()
+_QUEUE_SHUTDOWN_EXC: type[Exception] | None = getattr(asyncio, "QueueShutDown", None)
+
+
+def _shutdown_queues(queues: list[asyncio.Queue[Any]]) -> None:
+    # Python 3.13+ Queue.shutdown(immediate=True) wakes blocked put/get calls without sentinels.
+    for q in queues:
+        shutdown = getattr(q, "shutdown", None)
+        if callable(shutdown):
+            shutdown(immediate=True)
 
 
 class PipelineBuilder:
@@ -44,13 +53,25 @@ class PipelineBuilder:
             asyncio.Queue(maxsize=self._buffer_size) for _ in range(len(self._transforms) + 1)
         ]
         results: list[Any] = []
+        aborted = False
 
         async def _produce() -> None:
-            async for item in source:
-                await queues[0].put(item)
-            workers = self._transforms[0][2] if self._transforms else 1
-            for _ in range(workers):
-                await queues[0].put(_END)
+            nonlocal aborted
+            try:
+                async for item in source:
+                    if aborted:
+                        return
+                    await queues[0].put(item)
+                workers = self._transforms[0][2] if self._transforms else 1
+                for _ in range(workers):
+                    await queues[0].put(_END)
+            except BaseException as exc:
+                if _QUEUE_SHUTDOWN_EXC is not None and isinstance(exc, _QUEUE_SHUTDOWN_EXC) and aborted:
+                    return
+                # Immediately shut down queues instead of awaiting put(_END) on a full queue when aborting.
+                aborted = True
+                _shutdown_queues(queues)
+                raise
 
         async def _stage_worker(
             in_q: asyncio.Queue[Any],
@@ -60,31 +81,47 @@ class PipelineBuilder:
             worker_count: int,
             next_workers: int,
         ) -> None:
+            nonlocal aborted
             try:
-                while True:
+                while not aborted:
                     item = await in_q.get()
                     if item is _END:
-                        return
+                        break
                     output = await fn(item)
                     await out_q.put(output)
-            finally:
+            except BaseException as exc:
+                if _QUEUE_SHUTDOWN_EXC is not None and isinstance(exc, _QUEUE_SHUTDOWN_EXC) and aborted:
+                    return
+                # Never attempt await out_q.put(_END) on error/cancellation—downstream may already be dead.
+                aborted = True
+                _shutdown_queues(queues)
+                raise
+            else:
                 done_counter[0] += 1
-                # Emit _END sentinels downstream only after the last worker in this stage exits.
-                if done_counter[0] == worker_count:
+                # Emit _END sentinels only on clean completion once the last worker in this stage finishes.
+                if not aborted and done_counter[0] == worker_count:
                     for _ in range(next_workers):
                         await out_q.put(_END)
 
         async def _consume(last_q: asyncio.Queue[Any]) -> None:
-            while True:
-                item = await last_q.get()
-                if item is _END:
+            nonlocal aborted
+            try:
+                while not aborted:
+                    item = await last_q.get()
+                    if item is _END:
+                        return
+                    if sink is not None:
+                        await sink(item)
+                    else:
+                        results.append(item)
+            except BaseException as exc:
+                if _QUEUE_SHUTDOWN_EXC is not None and isinstance(exc, _QUEUE_SHUTDOWN_EXC) and aborted:
                     return
-                if sink is not None:
-                    await sink(item)
-                else:
-                    results.append(item)
+                aborted = True
+                _shutdown_queues(queues)
+                raise
 
-        # TaskGroup automatically cancels all sibling stages if any stage or source raises an exception.
+        # TaskGroup automatically cancels all sibling stages if any stage, producer, or sink raises an exception.
         async with asyncio.TaskGroup() as tg:
             tg.create_task(_produce(), name="pipeline-producer")
             for idx, (stage_name, fn, concurrency) in enumerate(self._transforms):
