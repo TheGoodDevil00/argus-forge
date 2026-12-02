@@ -1,13 +1,18 @@
 from __future__ import annotations
+
 import asyncio
-from collections.abc import Iterator
-from contextlib import contextmanager #ensures contextvar tokens are always reset in a finally block
-from contextvars import ContextVar #isolates per request state across concurrent coroutines sharing one os thread
-from dataclasses import dataclass, field
 import math
-import uuid #uuid hex4 strings give every req/job a collision free trace id without a central generator
+import uuid  #uuid hex4 strings give every req/job a collision free trace id without a central generator
+from collections.abc import Iterator
+from contextlib import contextmanager  #ensures contextvar tokens are always reset in a finally block
+from contextvars import (
+    ContextVar,  #isolates per request state across concurrent coroutines sharing one os thread
+)
+from dataclasses import dataclass, field
+
 from .clock import DEFAULT_CLOCK, Clock
 from .errors import ConfigurationError, OperationCanceledError, OperationTimeoutError
+
 
 #freeze so child tasks spawned wia gather/TaskGroup cnt accidentally 
 #mutate a siblings deadline or trace id
