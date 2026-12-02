@@ -85,6 +85,7 @@ class WorkerPool:
         # Created inside start() rather than __init__ so constructing pool outside a running event loop is safe.
         self._queue: asyncio.Queue[_WorkItem | object] | None = None
         self._workers: list[asyncio.Task[None]] = []
+        self._stop_lock = asyncio.Lock()
         self._running = False
         self._accepting = False
         self._active_workers = 0
@@ -277,37 +278,44 @@ class WorkerPool:
                 self._metrics.gauge("worker_pool_queue_depth", float(self._queue.qsize()), tags={"pool": self._name})
 
     async def stop(self) -> None:
-        if not self._running or self._queue is None:
-            return
-        # Stop admitting new work immediately so queued backlog can actually drain to zero.
-        self._accepting = False
+        # Serialize concurrent stop() calls so one caller cannot clear _workers while another drains.
+        async with self._stop_lock:
+            if not self._running or self._queue is None:
+                return
+            # Stop admitting new work immediately so queued backlog can actually drain to zero.
+            self._accepting = False
 
-        try:
-            async with asyncio.timeout(self._drain_timeout_seconds):
-                await self._queue.join()
-        except TimeoutError:
-            # Drain budget exhausted: discard unstarted queued items cleanly and cancel in-flight workers.
-            while not self._queue.empty():
-                entry = self._queue.get_nowait()
-                if isinstance(entry, _WorkItem) and entry.future is not None and not entry.future.done():
-                    entry.future.set_exception(
-                        OperationCanceledError(
-                            "Worker pool drain timeout exceeded",
-                            details={"pool": self._name},
+            try:
+                async with asyncio.timeout(self._drain_timeout_seconds):
+                    await self._queue.join()
+            except TimeoutError:
+                # Drain budget exhausted: discard unstarted queued items cleanly and cancel in-flight workers.
+                while not self._queue.empty():
+                    entry = self._queue.get_nowait()
+                    if isinstance(entry, _WorkItem) and entry.future is not None and not entry.future.done():
+                        entry.future.set_exception(
+                            OperationCanceledError(
+                                "Worker pool drain timeout exceeded",
+                                details={"pool": self._name},
+                            )
                         )
-                    )
-                self._queue.task_done()
-            for worker in self._workers:
-                worker.cancel()
-        else:
-            # Queue is drained; await put(_STOP) rather than put_nowait so max_queue_size < worker_count still works.
-            for _ in self._workers:
-                await self._queue.put(_STOP)
+                    self._queue.task_done()
+                for worker in self._workers:
+                    worker.cancel()
+            else:
+                # Queue is drained; await put(_STOP) rather than put_nowait so max_queue_size < worker_count still works.
+                for _ in self._workers:
+                    await self._queue.put(_STOP)
 
-        await asyncio.gather(*self._workers, return_exceptions=True)
-        self._workers.clear()
-        self._queue = None
-        self._running = False
+            # Bound waiting on workers in case a task catches/suppresses CancelledError during forced shutdown.
+            try:
+                async with asyncio.timeout(5.0):
+                    await asyncio.gather(*self._workers, return_exceptions=True)
+            except TimeoutError:
+                _logger.warning("Timed out waiting for worker tasks to exit", extra={"pool": self._name})
+            self._workers.clear()
+            self._queue = None
+            self._running = False
 
     async def health_check(self) -> HealthReport:
         if not self._running or self._queue is None:
