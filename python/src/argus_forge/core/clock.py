@@ -1,9 +1,9 @@
 from __future__ import annotations
-import asyncio
-from datetime import UTC, datetime
-import time
-from typing import Protocol, runtime_checkable #enables structured typing 
 
+import asyncio
+import time
+from datetime import UTC, datetime
+from typing import Protocol, runtime_checkable  #enables structured typing 
 
 
 #runtime_checkable allows defenisve isinstance(obj, Clock) checks 
