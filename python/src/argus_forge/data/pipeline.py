@@ -29,7 +29,7 @@ class PipelineBuilder:
     ) -> PipelineBuilder:
         if concurrency < 1:
             raise ConfigurationError("Stage concurrency must be >= 1", details={"concurrency": concurrency})
-        stage_name = name or getattr(fn, "__name__", f"stage_{len(self._transforms)}")
+        stage_name = name or str(getattr(fn, "__name__", f"stage_{len(self._transforms)}"))
         self._transforms.append((stage_name, fn, concurrency))
         return self
 
