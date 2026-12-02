@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-import math
 from typing import Any, TypeVar
 
 from argus_forge.core.clock import DEFAULT_CLOCK, Clock
@@ -166,7 +166,10 @@ class WorkerPool:
             if cancel_task is not None and cancel_task.done():
                 raise OperationCanceledError(
                     "Operation canceled while waiting to enqueue job",
-                    details={"pool": self._name, "correlation_id": ctx.correlation_id},
+                    details={
+                        "pool": self._name,
+                        "correlation_id": ctx.correlation_id if ctx is not None else None,
+                    },
                 )
         except TimeoutError as exc:
             if timer.expired():
