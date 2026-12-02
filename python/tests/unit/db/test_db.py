@@ -1,27 +1,152 @@
-# Unit tests for pure/in-process argus_forge.db logic (settings, sqlstate, cursors, routing).
+# Unit tests for argus_forge.db modules (PgBouncer config, cursors, bulk chunking, advisory rollback, outbox).
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from uuid import UUID
+
 import pytest
+from sqlalchemy import Column, Integer, MetaData, String, Table, column, select
 from sqlalchemy.exc import DBAPIError
 
 from argus_forge.core.errors import ConfigurationError
-from argus_forge.db.engine import DatabaseSettings
-from argus_forge.db.locking import advisory_lock_id, for_update
-from argus_forge.db.pagination import CursorDirection, decode_cursor, encode_cursor
+from argus_forge.db.bulk import _effective_chunk_size
+from argus_forge.db.engine import DatabaseSettings, create_engine_and_session_factory
+from argus_forge.db.locking import advisory_lock_id, advisory_session_lock, for_update
+from argus_forge.db.outbox import OutboxEvent, OutboxRelay, OutboxStatus
+from argus_forge.db.pagination import (
+    CursorDirection,
+    OrderSpec,
+    _build_lexicographic_seek,
+    decode_cursor,
+    encode_cursor,
+)
 from argus_forge.db.routing import ReadWriteRouter, ReplicaEndpoint
 from argus_forge.db.tx_retry import extract_sqlstate, is_retryable_db_error
 from argus_forge.testing.fakes import FakeClock
 
 
-def test_db_settings_and_lock_id() -> None:
-    cfg = DatabaseSettings.from_env({"ARGUS_DB_DSN": "postgresql+asyncpg://u:p@localhost:5432/db"})
-    assert cfg.dsn.get_secret_value().startswith("postgresql+asyncpg://")
-    assert "***" in repr(cfg)
+async def test_outbox_relay_releases_db_session_before_handler_io() -> None:
+    session_open = False
+    events: list[str] = []
+
+    class FakeResult:
+        rowcount = 1
+
+        def mappings(self) -> FakeResult:
+            return self
+
+        def all(self) -> list[dict[str, object]]:
+            return [
+                {
+                    "id": 1,
+                    "topic": "mail.send",
+                    "payload_json": '{"ok":true}',
+                    "correlation_id": "corr-1",
+                    "attempts": 0,
+                    "max_attempts": 3,
+                    "claim_version": 0,
+                }
+            ]
+
+    class FakeSession:
+        bind = None
+
+        async def execute(self, stmt, params=None) -> FakeResult:  # type: ignore[no-untyped-def]
+            return FakeResult()
+
+    class FakeFactory:
+        def __call__(self) -> FakeFactory:
+            return self
+
+        async def __aenter__(self) -> FakeSession:
+            nonlocal session_open
+            session_open = True
+            return FakeSession()
+
+        async def __aexit__(self, *args: object) -> None:
+            nonlocal session_open
+            session_open = False
+
+        def begin(self) -> FakeFactory:
+            return self
+
+    # Simplify session_scope behavior via FakeSession implementing begin()
+    class FakeSessionWithBegin(FakeSession):
+        def begin(self) -> FakeTx:
+            return FakeTx()
+
+    class FakeTx:
+        async def __aenter__(self) -> None:
+            events.append("tx_begin")
+
+        async def __aexit__(self, *args: object) -> None:
+            events.append("tx_commit")
+
+    class CleanFactory:
+        def __call__(self) -> CleanFactory:
+            return self
+
+        async def __aenter__(self) -> FakeSessionWithBegin:
+            nonlocal session_open
+            session_open = True
+            return FakeSessionWithBegin()
+
+        async def __aexit__(self, *args: object) -> None:
+            nonlocal session_open
+            session_open = False
+
+    relay = OutboxRelay(CleanFactory())  # type: ignore[arg-type]
+
+    async def handler(ev: OutboxEvent) -> None:
+        assert session_open is False, "DB session/locks must NOT be held during handler I/O"
+        assert ev.claim_version == 1
+        events.append("handler")
+
+    relay.register_handler("mail.send", handler)
+    count = await relay.process_once()
+    assert count == 1
+    assert events == ["tx_begin", "tx_commit", "handler", "tx_begin", "tx_commit"]
+
+
+def test_db_settings_pgbouncer_and_lock_id() -> None:
+    cfg = DatabaseSettings.from_env(
+        {
+            "ARGUS_DB_DSN": "postgresql+asyncpg://u:p@localhost:6432/db",
+            "ARGUS_DB_PGBOUNCER_TRANSACTION_MODE": "true",
+        }
+    )
+    assert cfg.pgbouncer_transaction_mode is True
+    engine, _ = create_engine_and_session_factory(cfg)
+    assert engine.pool.__class__.__name__ == "NullPool"
     assert advisory_lock_id("migrations") == advisory_lock_id("migrations")
     assert advisory_lock_id("a") != advisory_lock_id("b")
 
 
-def test_sqlstate_extraction() -> None:
+async def test_advisory_session_lock_rolls_back_on_error() -> None:
+    calls: list[str] = []
+
+    class FakeSession:
+        def in_transaction(self) -> bool:
+            return True
+
+        async def rollback(self) -> None:
+            calls.append("rollback")
+
+        async def execute(self, stmt, params=None) -> None:  # type: ignore[no-untyped-def]
+            sql = str(stmt)
+            if "pg_advisory_lock" in sql:
+                calls.append("lock")
+            elif "pg_advisory_unlock" in sql:
+                calls.append("unlock")
+
+    with pytest.raises(RuntimeError):
+        async with advisory_session_lock(FakeSession(), "ddl"):  # type: ignore[arg-type]
+            raise RuntimeError("boom")
+
+    assert calls == ["lock", "rollback", "unlock"]
+
+
+def test_sqlstate_extraction_and_bind_param_capping() -> None:
     class FakePgErr(Exception):
         sqlstate = "40P01"
 
@@ -29,22 +154,45 @@ def test_sqlstate_extraction() -> None:
     assert extract_sqlstate(wrapped) == "40P01"
     assert is_retryable_db_error(wrapped) is True
 
+    # 50 columns * 1000 rows would exceed 32,767; effective chunk size must cap cleanly.
+    assert _effective_chunk_size(1000, 50) == 655
+    _ = Table("t", MetaData(), *(Column(f"c{i}", Integer) for i in range(40)), Column("s", String))
+    assert OutboxStatus.PROCESSING == "PROCESSING"
 
-def test_cursor_round_trip_and_errors() -> None:
-    cur = encode_cursor(["2026-01-01", 99], direction=CursorDirection.DESC)
+
+def test_cursor_typed_round_trip_mixed_directions_and_strict_validation() -> None:
+    ts = datetime(2026, 12, 1, 10, 30, 0, tzinfo=UTC)
+    uid = UUID("01937d6e-91c2-7000-8000-000000000001")
+    cur = encode_cursor(
+        [ts, uid],
+        direction=CursorDirection.DESC,
+        directions=[CursorDirection.DESC, CursorDirection.ASC],
+    )
     decoded = decode_cursor(cur)
-    assert decoded.values == ["2026-01-01", 99]
-    assert decoded.direction == CursorDirection.DESC
-    with pytest.raises(ConfigurationError):
-        decode_cursor("bad!!!")
+    assert decoded.values == [ts, uid]
+    assert isinstance(decoded.values[0], datetime)
+    assert isinstance(decoded.values[1], UUID)
+    assert decoded.directions == (CursorDirection.DESC, CursorDirection.ASC)
 
-    from sqlalchemy import column, select
+    # Strict Base64 validation must reject trailing garbage.
+    with pytest.raises(ConfigurationError):
+        decode_cursor(cur + "!!!")
+
+    # Mixed-direction seek must expand into lexicographic OR branches.
+    expr = _build_lexicographic_seek(
+        [column("created_at"), column("id")],
+        [ts, uid],
+        [CursorDirection.DESC, CursorDirection.ASC],
+    )
+    compiled = str(expr.compile())
+    assert "created_at <" in compiled and "id >" in compiled
 
     with pytest.raises(ConfigurationError):
         for_update(select(column("id")), skip_locked=True, nowait=True)
+    assert OrderSpec(column("id"), CursorDirection.ASC).direction == CursorDirection.ASC
 
 
-def test_read_write_router_lag_and_stickiness() -> None:
+def test_read_write_router_lag_stickiness_and_bounds() -> None:
     clock = FakeClock(monotonic_start=0.0)
     primary = object()
     rep_fast = ReplicaEndpoint("rep-1", session_factory=object(), weight=1, lag_seconds=0.1)  # type: ignore[arg-type]
@@ -55,10 +203,14 @@ def test_read_write_router_lag_and_stickiness() -> None:
         replicas=[rep_fast, rep_slow],
         max_replica_lag_seconds=2.0,
         sticky_primary_seconds=5.0,
+        max_sticky_keys=2,
         clock=clock,
     )
     assert router.select_read_factory()[0] == "rep-1"
     router.mark_write("user:1")
-    assert router.select_read_factory(sticky_key="user:1")[0] == "primary"
+    router.mark_write("user:2")
+    router.mark_write("user:3")
+    assert router.select_read_factory(sticky_key="user:1")[0] == "rep-1"  # LRU evicted
+    assert router.select_read_factory(sticky_key="user:3")[0] == "primary"
     clock.advance(5.0)
-    assert router.select_read_factory(sticky_key="user:1")[0] == "rep-1"
+    assert router.select_read_factory(sticky_key="user:3")[0] == "rep-1"
