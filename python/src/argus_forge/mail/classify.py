@@ -18,6 +18,10 @@ _SUPPRESS_KEYWORDS = (
     "recipient not found",
     "account disabled",
     "bad destination",
+    "unsubscribe",
+    "opted out",
+    "opt-out",
+    "complaint",
 )
 
 
