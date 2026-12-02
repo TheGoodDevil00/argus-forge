@@ -1,7 +1,9 @@
 from __future__ import annotations
+
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Protocol, runtime_checkable
+
 from .clock import DEFAULT_CLOCK, Clock
 
 Tags = Mapping[str, str]
