@@ -24,6 +24,7 @@ from sqlalchemy import (
     or_,
     select,
     text,
+    tuple_,
     update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -189,29 +190,66 @@ class OutboxRelay:
     async def _claim_batch(self) -> list[OutboxEvent]:
         now = self._clock.utc_now()
         lease_until = now + timedelta(seconds=self._lease_seconds)
-        claimed: list[OutboxEvent] = []
+        eligible = or_(
+            and_(
+                outbox_events_table.c.status == str(OutboxStatus.PENDING),
+                outbox_events_table.c.available_at <= now,
+            ),
+            and_(
+                outbox_events_table.c.status == str(OutboxStatus.PROCESSING),
+                outbox_events_table.c.lease_until <= now,
+            ),
+        )
 
         # Phase 1: short DB transaction claims rows with a lease and commits BEFORE any external SMTP/HTTP I/O.
         async with session_scope(self._session_factory) as session:
-            claim_stmt = for_update(
-                select(outbox_events_table)
-                .where(
-                    or_(
-                        and_(
-                            outbox_events_table.c.status == str(OutboxStatus.PENDING),
-                            outbox_events_table.c.available_at <= now,
-                        ),
-                        and_(
-                            outbox_events_table.c.status == str(OutboxStatus.PROCESSING),
-                            outbox_events_table.c.lease_until <= now,
-                        ),
+            dialect = session.bind.dialect.name if session.bind is not None else ""
+            if dialect == "postgresql":
+                # Single-statement CTE collapses SELECT FOR UPDATE SKIP LOCKED + N updates into 1 round-trip.
+                picked = (
+                    for_update(
+                        select(outbox_events_table.c.id)
+                        .where(eligible)
+                        .order_by(outbox_events_table.c.available_at.asc(), outbox_events_table.c.id.asc())
+                        .limit(self._batch_size),
+                        skip_locked=True,
                     )
+                    .cte("picked")
                 )
+                claim_stmt = (
+                    update(outbox_events_table)
+                    .where(outbox_events_table.c.id == picked.c.id)
+                    .values(
+                        status=str(OutboxStatus.PROCESSING),
+                        lease_until=lease_until,
+                        claim_version=outbox_events_table.c.claim_version + 1,
+                    )
+                    .returning(outbox_events_table)
+                )
+                rows = (await session.execute(claim_stmt)).mappings().all()
+                ordered_rows = sorted(rows, key=lambda r: (r["available_at"], int(r["id"])))
+                return [
+                    OutboxEvent(
+                        id=int(row["id"]),
+                        topic=str(row["topic"]),
+                        payload=json.loads(str(row["payload_json"])),
+                        correlation_id=row["correlation_id"],
+                        attempts=int(row["attempts"]),
+                        max_attempts=int(row["max_attempts"]),
+                        claim_version=int(row["claim_version"]),
+                    )
+                    for row in ordered_rows
+                ]
+
+            claimed: list[OutboxEvent] = []
+            fallback_stmt = for_update(
+                select(outbox_events_table)
+                .where(eligible)
                 .order_by(outbox_events_table.c.available_at.asc(), outbox_events_table.c.id.asc())
                 .limit(self._batch_size),
                 skip_locked=True,
             )
-            rows = (await session.execute(claim_stmt)).mappings().all()
+            rows = (await session.execute(fallback_stmt)).mappings().all()
             if not rows:
                 return []
 
@@ -238,9 +276,9 @@ class OutboxRelay:
                         claim_version=next_version,
                     )
                 )
-        return claimed
+            return claimed
 
-    async def _dispatch_and_finalize(self, event: OutboxEvent, sem: asyncio.Semaphore) -> None:
+    async def _dispatch_one(self, event: OutboxEvent, sem: asyncio.Semaphore) -> tuple[OutboxEvent, str | None]:
         async with sem:
             handler = self._handlers.get(event.topic)
             error_msg: str | None = None
@@ -258,65 +296,118 @@ class OutboxRelay:
                         "Outbox event delivery failed",
                         extra={"event_id": event.id, "topic": event.topic, "attempt": event.attempts + 1},
                     )
+            return event, error_msg
 
-            # Phase 3: finalize in a short DB transaction guarded by optimistic claim_version CAS.
-            now = self._clock.utc_now()
-            async with session_scope(self._session_factory) as session:
-                base_where = and_(
-                    outbox_events_table.c.id == event.id,
-                    outbox_events_table.c.status == str(OutboxStatus.PROCESSING),
-                    outbox_events_table.c.claim_version == event.claim_version,
+    async def _finalize_batch(self, outcomes: list[tuple[OutboxEvent, str | None]]) -> None:
+        if not outcomes:
+            return
+        # Phase 3: finalize completed outcomes in ascending id order inside one short transaction.
+        ordered = sorted(outcomes, key=lambda item: item[0].id)
+        sent = [ev for ev, err in ordered if err is None]
+        failed = [(ev, err) for ev, err in ordered if err is not None]
+        now = self._clock.utc_now()
+
+        async with session_scope(self._session_factory) as session:
+            if len(sent) == 1:
+                ev = sent[0]
+                res = await session.execute(
+                    update(outbox_events_table)
+                    .where(
+                        and_(
+                            outbox_events_table.c.id == ev.id,
+                            outbox_events_table.c.status == str(OutboxStatus.PROCESSING),
+                            outbox_events_table.c.claim_version == ev.claim_version,
+                        )
+                    )
+                    .values(
+                        status=str(OutboxStatus.SENT),
+                        lease_until=None,
+                        sent_at=now,
+                        last_error=None,
+                    )
                 )
-                if error_msg is None:
-                    res = await session.execute(
+                if (res.rowcount or 0) > 0:  # type: ignore[attr-defined]
+                    self._metrics.increment("outbox_sent_total", tags={"topic": ev.topic})
+            elif len(sent) > 1:
+                sent_pairs = [(ev.id, ev.claim_version) for ev in sent]
+                updated_rows = (
+                    await session.execute(
                         update(outbox_events_table)
-                        .where(base_where)
+                        .where(
+                            and_(
+                                outbox_events_table.c.status == str(OutboxStatus.PROCESSING),
+                                tuple_(outbox_events_table.c.id, outbox_events_table.c.claim_version).in_(
+                                    sent_pairs
+                                ),
+                            )
+                        )
                         .values(
                             status=str(OutboxStatus.SENT),
                             lease_until=None,
                             sent_at=now,
                             last_error=None,
                         )
+                        .returning(outbox_events_table.c.topic)
+                    )
+                ).mappings().all()
+                for row in updated_rows:
+                    self._metrics.increment("outbox_sent_total", tags={"topic": str(row["topic"])})
+
+            for event, error_msg in failed:
+                base_where = and_(
+                    outbox_events_table.c.id == event.id,
+                    outbox_events_table.c.status == str(OutboxStatus.PROCESSING),
+                    outbox_events_table.c.claim_version == event.claim_version,
+                )
+                next_attempt = event.attempts + 1
+                if next_attempt >= event.max_attempts:
+                    res = await session.execute(
+                        update(outbox_events_table)
+                        .where(base_where)
+                        .values(
+                            status=str(OutboxStatus.DEAD_LETTER),
+                            lease_until=None,
+                            attempts=next_attempt,
+                            last_error=error_msg,
+                        )
                     )
                     if (res.rowcount or 0) > 0:  # type: ignore[attr-defined]
-                        self._metrics.increment("outbox_sent_total", tags={"topic": event.topic})
+                        self._metrics.increment("outbox_dead_letter_total", tags={"topic": event.topic})
                 else:
-                    next_attempt = event.attempts + 1
-                    if next_attempt >= event.max_attempts:
-                        res = await session.execute(
-                            update(outbox_events_table)
-                            .where(base_where)
-                            .values(
-                                status=str(OutboxStatus.DEAD_LETTER),
-                                lease_until=None,
-                                attempts=next_attempt,
-                                last_error=error_msg,
-                            )
+                    delay = self._backoff.next_delay(next_attempt)
+                    res = await session.execute(
+                        update(outbox_events_table)
+                        .where(base_where)
+                        .values(
+                            status=str(OutboxStatus.PENDING),
+                            lease_until=None,
+                            attempts=next_attempt,
+                            available_at=now + timedelta(seconds=delay),
+                            last_error=error_msg,
                         )
-                        if (res.rowcount or 0) > 0:  # type: ignore[attr-defined]
-                            self._metrics.increment("outbox_dead_letter_total", tags={"topic": event.topic})
-                    else:
-                        delay = self._backoff.next_delay(next_attempt)
-                        res = await session.execute(
-                            update(outbox_events_table)
-                            .where(base_where)
-                            .values(
-                                status=str(OutboxStatus.PENDING),
-                                lease_until=None,
-                                attempts=next_attempt,
-                                available_at=now + timedelta(seconds=delay),
-                                last_error=error_msg,
-                            )
-                        )
-                        if (res.rowcount or 0) > 0:  # type: ignore[attr-defined]
-                            self._metrics.increment("outbox_retried_total", tags={"topic": event.topic})
+                    )
+                    if (res.rowcount or 0) > 0:  # type: ignore[attr-defined]
+                        self._metrics.increment("outbox_retried_total", tags={"topic": event.topic})
 
     async def process_once(self) -> int:
         claimed = await self._claim_batch()
         if not claimed:
             return 0
         sem = asyncio.Semaphore(self._handler_concurrency)
-        await asyncio.gather(*(self._dispatch_and_finalize(event, sem) for event in claimed))
+        pending: set[asyncio.Task[tuple[OutboxEvent, str | None]]] = {
+            asyncio.create_task(self._dispatch_one(event, sem)) for event in claimed
+        }
+        try:
+            while pending:
+                # Finalize ready outcomes immediately so slow handlers never stall lease completion for fast ones.
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                await self._finalize_batch([task.result() for task in done])
+        except BaseException:
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            raise
         return len(claimed)
 
     async def _run_loop(self) -> None:
