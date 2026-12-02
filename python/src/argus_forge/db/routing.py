@@ -1,11 +1,13 @@
-# Primary/replica read-write routing with lag awareness and read-your-writes stickiness.
+# Primary/replica read-write routing with lag awareness, live health probing, and bounded primary stickiness.
 from __future__ import annotations
 
 import math
-from collections.abc import AsyncIterator, Sequence
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from argus_forge.core.clock import DEFAULT_CLOCK, Clock
@@ -40,6 +42,7 @@ class ReadWriteRouter:
         *,
         max_replica_lag_seconds: float = 2.0,
         sticky_primary_seconds: float = 2.0,
+        max_sticky_keys: int = 10_000,
         clock: Clock = DEFAULT_CLOCK,
         metrics: Metrics = NOOP_METRICS,
     ) -> None:
@@ -47,19 +50,33 @@ class ReadWriteRouter:
             raise ConfigurationError("max_replica_lag_seconds must be >= 0")
         if not math.isfinite(sticky_primary_seconds) or sticky_primary_seconds < 0:
             raise ConfigurationError("sticky_primary_seconds must be >= 0")
+        if max_sticky_keys < 1:
+            raise ConfigurationError("max_sticky_keys must be >= 1")
 
         self._primary = primary
         self._replicas = list(replicas)
         self._max_lag = max_replica_lag_seconds
         self._sticky_window = sticky_primary_seconds
+        self._max_sticky_keys = max_sticky_keys
         self._clock = clock
         self._metrics = metrics
         self._rr_cursor = 0
-        self._recent_writes: dict[str, float] = {}
+        # OrderedDict bounds sticky primary tracking with O(1) LRU eviction + TTL expiration.
+        self._recent_writes: OrderedDict[str, float] = OrderedDict()
 
     def mark_write(self, sticky_key: str) -> None:
-        if sticky_key:
-            self._recent_writes[sticky_key] = self._clock.monotonic() + self._sticky_window
+        if not sticky_key or self._sticky_window <= 0:
+            return
+        now = self._clock.monotonic()
+        self._recent_writes[sticky_key] = now + self._sticky_window
+        self._recent_writes.move_to_end(sticky_key)
+        if len(self._recent_writes) > self._max_sticky_keys:
+            # Drop expired entries first before LRU-evicting live keys.
+            expired = [k for k, deadline in self._recent_writes.items() if deadline <= now]
+            for ek in expired:
+                self._recent_writes.pop(ek, None)
+            while len(self._recent_writes) > self._max_sticky_keys:
+                self._recent_writes.popitem(last=False)
 
     def _is_sticky_primary(self, sticky_key: str | None) -> bool:
         if not sticky_key:
@@ -70,7 +87,27 @@ class ReadWriteRouter:
         if self._clock.monotonic() >= until:
             self._recent_writes.pop(sticky_key, None)
             return False
+        self._recent_writes.move_to_end(sticky_key)
         return True
+
+    async def probe_replicas(
+        self,
+        *,
+        lag_probe: Callable[[AsyncSession], Awaitable[float]] | None = None,
+    ) -> dict[str, bool]:
+        status: dict[str, bool] = {}
+        for replica in self._replicas:
+            try:
+                async with replica.session_factory() as session:
+                    if lag_probe is not None:
+                        replica.lag_seconds = max(0.0, await lag_probe(session))
+                    else:
+                        await session.execute(text("SELECT 1"))
+                replica.healthy = True
+            except Exception:
+                replica.healthy = False
+            status[replica.name] = replica.healthy
+        return status
 
     def select_read_factory(
         self,
