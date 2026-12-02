@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from argus_forge.core.clock import DEFAULT_CLOCK, Clock
 from argus_forge.core.errors import ConfigurationError
+from argus_forge.db.session import session_scope
 
 
 class SuppressionReason(StrEnum):
@@ -101,7 +102,7 @@ class PostgresSuppressionStore:
 
     async def is_suppressed(self, email: str) -> bool:
         normalized = normalize_email(email)
-        async with self._session_factory() as session:
+        async with session_scope(self._session_factory, read_only=True) as session:
             stmt = select(suppressions_table.c.email).where(suppressions_table.c.email == normalized).limit(1)
             return (await session.scalar(stmt)) is not None
 
@@ -114,25 +115,23 @@ class PostgresSuppressionStore:
     ) -> None:
         normalized = normalize_email(email)
         now = self._clock.utc_now()
-        async with self._session_factory() as session:
-            async with session.begin():
-                stmt = (
-                    pg_insert(suppressions_table)
-                    .values(email=normalized, reason=str(reason), detail=detail, created_at=now)
-                    .on_conflict_do_update(
-                        index_elements=[suppressions_table.c.email],
-                        set_={"reason": str(reason), "detail": detail},
-                    )
+        async with session_scope(self._session_factory) as session:
+            stmt = (
+                pg_insert(suppressions_table)
+                .values(email=normalized, reason=str(reason), detail=detail, created_at=now)
+                .on_conflict_do_update(
+                    index_elements=[suppressions_table.c.email],
+                    set_={"reason": str(reason), "detail": detail},
                 )
-                await session.execute(stmt)
+            )
+            await session.execute(stmt)
 
     async def unsuppress(self, email: str) -> None:
         normalized = normalize_email(email)
-        async with self._session_factory() as session:
-            async with session.begin():
-                await session.execute(
-                    delete(suppressions_table).where(suppressions_table.c.email == normalized)
-                )
+        async with session_scope(self._session_factory) as session:
+            await session.execute(
+                delete(suppressions_table).where(suppressions_table.c.email == normalized)
+            )
 
 
 __all__ = [
