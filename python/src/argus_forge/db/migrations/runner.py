@@ -6,13 +6,12 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from argus_forge.core.errors import ConfigurationError
 from argus_forge.core.settings import SecretStr
 from argus_forge.db.locking import advisory_session_lock
 from argus_forge.db.session import session_scope
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
 def _run_alembic_upgrade(alembic_ini: Path, *, sync_dsn: str, revision: str) -> None:
@@ -34,7 +33,7 @@ async def run_migrations(
     lock_key: str = "argus:alembic:migrations",
 ) -> None:
     ini_path = Path(alembic_ini_path)
-    if not ini_path.exists():
+    if not await asyncio.to_thread(ini_path.exists):
         raise ConfigurationError("alembic.ini not found", details={"path": str(ini_path)})
 
     raw_dsn = dsn.get_secret_value() if isinstance(dsn, SecretStr) else dsn
