@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import heapq
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from argus_forge.core.context import OperationContext
 from argus_forge.core.metrics import Tags
 from argus_forge.mail.message import EmailMessageData
 
@@ -16,10 +18,18 @@ class FakeClock:
         *,
         monotonic_start: float = 0.0,
         utc_start: datetime | None = None,
+        manual_advance: bool = False,
     ) -> None:
         self._monotonic = monotonic_start
         self._utc = utc_start or datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+        self._manual_advance = manual_advance
+        self._waiter_seq = 0
+        self._waiters: list[tuple[float, int, asyncio.Future[None]]] = []
         self.sleep_history: list[float] = []
+
+    @property
+    def supports_virtual_timers(self) -> bool:
+        return self._manual_advance
 
     def monotonic(self) -> float:
         return self._monotonic
@@ -30,13 +40,28 @@ class FakeClock:
     def advance(self, seconds: float) -> None:
         self._monotonic += seconds
         self._utc += timedelta(seconds=seconds)
+        while self._waiters and self._waiters[0][0] <= self._monotonic:
+            _, _, fut = heapq.heappop(self._waiters)
+            if not fut.done():
+                fut.set_result(None)
 
     async def sleep(self, seconds: float) -> None:
         self.sleep_history.append(seconds)
-        if seconds > 0:
-            self.advance(seconds)
-        # Still yield once so sibling asyncio tasks/cancellation can run deterministically.
-        await asyncio.sleep(0)
+        if not self._manual_advance:
+            if seconds > 0:
+                self.advance(seconds)
+            await asyncio.sleep(0)
+            return
+
+        if seconds <= 0:
+            await asyncio.sleep(0)
+            return
+
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[None] = loop.create_future()
+        self._waiter_seq += 1
+        heapq.heappush(self._waiters, (self._monotonic + seconds, self._waiter_seq, fut))
+        await fut
 
 
 @dataclass(slots=True)
@@ -63,7 +88,12 @@ class FakeMailTransport:
     def fail_next(self, exc: Exception) -> None:
         self._scripted_errors.append(exc)
 
-    async def send(self, message: EmailMessageData) -> str:
+    async def send(
+        self,
+        message: EmailMessageData,
+        *,
+        context: OperationContext | None = None,
+    ) -> str:
         if self._scripted_errors:
             raise self._scripted_errors.popleft()
         self.sent_messages.append(message)
