@@ -87,4 +87,4 @@ jobs:
           ARGUS_TEST_PGBOUNCER: "1"
           ARGUS_TEST_SMTP_HOST: localhost
           ARGUS_TEST_SMTP_PORT: "1025"
-        run: uv run pytest tests/integration/test_keyset_pagination.py tests/integration/test_outbox_skip_locked.py
+        run: uv run pytest tests/integration/test_keyset_pagination.py tests/integration/test_outbox_skip_locked.py tests/integration/test_pg_idempotency.py
