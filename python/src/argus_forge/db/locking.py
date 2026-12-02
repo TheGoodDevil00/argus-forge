@@ -44,12 +44,20 @@ async def try_advisory_xact_lock(session: AsyncSession, key: str) -> bool:
 
 @asynccontextmanager
 async def advisory_session_lock(session: AsyncSession, key: str) -> AsyncIterator[None]:
+    # Note: session-level advisory locks require a dedicated session-mode connection (not PgBouncer transaction mode);
+    # prefer acquire_advisory_xact_lock() when operating inside PgBouncer transaction pooling.
     lock_id = advisory_lock_id(key)
     await session.execute(text("SELECT pg_advisory_lock(:lock_id)"), {"lock_id": lock_id})
+    failed = False
     try:
         yield
+    except BaseException:
+        failed = True
+        raise
     finally:
-        # Always unlock session-level advisory locks even when the body raises or cancels.
+        # Roll back an aborted transaction before unlocking so pg_advisory_unlock never fails with InFailedSQLTransactionError.
+        if failed and session.in_transaction():
+            await session.rollback()
         await session.execute(text("SELECT pg_advisory_unlock(:lock_id)"), {"lock_id": lock_id})
 
 
