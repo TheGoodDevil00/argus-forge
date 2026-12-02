@@ -23,6 +23,7 @@ from argus_forge.core.errors import (
     PermanentError,
     RetryExhaustedError,
     TransientError,
+    http_status_for_error,
 )
 from argus_forge.core.lifecycle import HealthReport, HealthStatus, Lifecycle, LifecycleManager
 from argus_forge.core.logging import configure_async_logging, configure_logging, get_logger
@@ -159,6 +160,7 @@ __all__ = [
     "get_logger",
     "group_by_partition",
     "hash_partition",
+    "http_status_for_error",
     "measure_duration",
     "paginate_keyset",
     "partition_int_range",

@@ -1,0 +1,17 @@
+{
+  "spec_version": "1.0",
+  "cases": [
+    { "code": "UNKNOWN", "default_retryable": false, "http_status": 500 },
+    { "code": "CONFIGURATION", "default_retryable": false, "http_status": 500 },
+    { "code": "NOT_FOUND", "default_retryable": false, "http_status": 404 },
+    { "code": "CANCELED", "default_retryable": false, "http_status": 499 },
+    { "code": "RETRY_EXHAUSTED", "default_retryable": false, "http_status": 503 },
+    { "code": "IDEMPOTENCY_CONFLICT", "default_retryable": false, "http_status": 409 },
+    { "code": "CONFLICT", "default_retryable": true, "http_status": 409 },
+    { "code": "RATE_LIMIT", "default_retryable": true, "http_status": 429 },
+    { "code": "BACKPRESSURE", "default_retryable": true, "http_status": 429 },
+    { "code": "CIRCUIT_OPEN", "default_retryable": true, "http_status": 503 },
+    { "code": "TIMEOUT", "default_retryable": true, "http_status": 504 },
+    { "code": "EXTERNAL_DEPENDENCY", "default_retryable": true, "http_status": 502 }
+  ]
+}

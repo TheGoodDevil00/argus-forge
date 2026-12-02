@@ -15,7 +15,6 @@ from argus_forge import (
     ArgusError,
     DatabaseEngine,
     DatabaseSettings,
-    ErrorCode,
     LifecycleManager,
     OperationContext,
     OutboxWriter,
@@ -23,6 +22,7 @@ from argus_forge import (
     execute_idempotent_tx,
     use_context,
 )
+from argus_forge.core.errors import http_status_for_error
 from argus_forge.db.idempotency import idempotency_keys_table
 from argus_forge.db.outbox import outbox_events_table
 
@@ -34,24 +34,9 @@ _orders = Table(
     Column("sku", String(64), nullable=False),
 )
 
-_ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
-    ErrorCode.CONFIGURATION: 500,
-    ErrorCode.TIMEOUT: 504,
-    ErrorCode.CANCELED: 499,
-    ErrorCode.BACKPRESSURE: 429,
-    ErrorCode.RATE_LIMIT: 429,
-    ErrorCode.CIRCUIT_OPEN: 503,
-    ErrorCode.RETRY_EXHAUSTED: 503,
-    ErrorCode.CONFLICT: 409,
-    ErrorCode.NOT_FOUND: 404,
-    ErrorCode.IDEMPOTENCY_CONFLICT: 409,
-    ErrorCode.EXTERNAL_DEPENDENCY: 502,
-    ErrorCode.UNKNOWN: 500,
-}
-
 
 def error_to_http_status(exc: ArgusError) -> int:
-    return _ERROR_HTTP_STATUS.get(exc.code, 500)
+    return http_status_for_error(exc)
 
 
 class OrdersApp:

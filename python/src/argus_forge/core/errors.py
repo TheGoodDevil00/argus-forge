@@ -134,6 +134,29 @@ class IdempotencyConflictError(PermanentError):
 class ExternalDependencyError(TransientError):
     default_code = ErrorCode.EXTERNAL_DEPENDENCY
 
+_HTTP_STATUS_BY_CODE: Mapping[ErrorCode, int] = MappingProxyType(
+    {
+        ErrorCode.UNKNOWN: 500,
+        ErrorCode.CONFIGURATION: 500,
+        ErrorCode.NOT_FOUND: 404,
+        ErrorCode.CANCELED: 499,
+        ErrorCode.RETRY_EXHAUSTED: 503,
+        ErrorCode.IDEMPOTENCY_CONFLICT: 409,
+        ErrorCode.CONFLICT: 409,
+        ErrorCode.RATE_LIMIT: 429,
+        ErrorCode.BACKPRESSURE: 429,
+        ErrorCode.CIRCUIT_OPEN: 503,
+        ErrorCode.TIMEOUT: 504,
+        ErrorCode.EXTERNAL_DEPENDENCY: 502,
+    }
+)
+
+
+def http_status_for_error(error: ErrorCode | ArgusError) -> int:
+    code = error.code if isinstance(error, ArgusError) else error
+    return _HTTP_STATUS_BY_CODE.get(code, 500)
+
+
 #explicit public API list to prevent accidental re exports
 __all__ = [
     "ArgusError",
@@ -150,4 +173,5 @@ __all__ = [
     "PermanentError",
     "RetryExhaustedError",
     "TransientError",
+    "http_status_for_error",
 ]
