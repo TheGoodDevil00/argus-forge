@@ -1,19 +1,23 @@
 # Jinja2 email template renderer enforcing HTML escaping and plain-text fallback parity.
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
-import re
 from typing import Any
 
-from jinja2 import BaseLoader, DictLoader, Environment, FileSystemLoader, StrictUndefined, select_autoescape
+from jinja2 import BaseLoader, DictLoader, Environment, FileSystemLoader, StrictUndefined
 
 from argus_forge.core.errors import ConfigurationError
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _SPACE_RE = re.compile(r"[ \t]+\n|\n{3,}")
+
+
+def _should_autoescape(template_name: str | None) -> bool:
+    return bool(template_name and template_name.endswith((".html", ".html.j2", ".xml", ".xml.j2")))
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,11 +51,11 @@ class TemplateRenderer:
         else:
             raise ConfigurationError("Provide either template_dir or templates mapping")
 
-        # autoescape protects HTML templates from XSS/injection when user-supplied names/text are interpolated;
-        # StrictUndefined fails fast on missing template variables instead of silently rendering blank text.
+        # autoescape protects HTML templates (.html / .html.j2) from XSS when interpolating user input;
+        # StrictUndefined fails fast on missing variables instead of rendering blank strings.
         self._env = Environment(
             loader=loader,
-            autoescape=select_autoescape(enabled_extensions=("html", "xml"), default_for_string=False),
+            autoescape=_should_autoescape,
             undefined=StrictUndefined,
         )
 
