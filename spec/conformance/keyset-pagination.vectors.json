@@ -1,14 +1,16 @@
 {
   "version": 1,
   "round_trips": [
-    { "values": ["2026-12-01T10:00:00+00:00", 42], "direction": "asc" },
-    { "values": [1733047200, "01937d6e-91c2-7000-8000-000000000001"], "direction": "desc" },
-    { "values": [999, null], "direction": "asc" }
+    { "values": [{ "type": "datetime", "value": "2026-12-01T10:00:00+00:00" }, 42], "direction": "asc" },
+    { "values": [1733047200, { "type": "uuid", "value": "01937d6e-91c2-7000-8000-000000000001" }], "direction": "desc" },
+    { "values": ["alpha", 999], "direction": "asc" }
   ],
   "invalid_cursors": [
     "",
     "not-valid-base64!!!",
     "e30",
+    "eyJ2IjoxLCJ2YWx1ZXMiOlsxXSwiZGlyZWN0aW9uIjoiYXNjIn0!!!",
+    "eyJ2Ijp0cnVlLCJ2YWx1ZXMiOlsxXSwiZGlyZWN0aW9uIjoiYXNjIn0",
     "eyJ2IjoyLCJ2YWx1ZXMiOlsxXSwiZGlyZWN0aW9uIjoiYXNjIn0"
   ]
 }
