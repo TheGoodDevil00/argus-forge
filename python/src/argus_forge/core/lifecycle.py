@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -46,11 +47,27 @@ class Lifecycle(Protocol):
 #coordinates startup, rollback, reverse order shutdown
 #and health aggregation across all stateful systems
 class LifecycleManager:
-    def __init__(self, components: Sequence[Lifecycle] = ()) -> None:
+    def __init__(
+        self,
+        components: Sequence[Lifecycle] = (),
+        *,
+        stop_timeout_seconds: float | None = 30.0,
+        health_timeout_seconds: float | None = 5.0,
+    ) -> None:
+        if stop_timeout_seconds is not None and (
+            not math.isfinite(stop_timeout_seconds) or stop_timeout_seconds <= 0
+        ):
+            raise ConfigurationError("stop_timeout_seconds must be a finite number > 0")
+        if health_timeout_seconds is not None and (
+            not math.isfinite(health_timeout_seconds) or health_timeout_seconds <= 0
+        ):
+            raise ConfigurationError("health_timeout_seconds must be a finite number > 0")
         #_components is declared startup order
         #_started tracks what opened
         self._components: list[Lifecycle] = []
         self._started: list[Lifecycle] = []
+        self._stop_timeout = stop_timeout_seconds
+        self._health_timeout = health_timeout_seconds
         #route constructor args through register() so dupe name validation runs consistently
         for component in components:
             self.register(component)
@@ -70,31 +87,37 @@ class LifecycleManager:
                 continue
             try:
                 await component.start()
-            except Exception:
+            # Catch BaseException so asyncio.CancelledError during startup still triggers LIFO rollback.
+            except BaseException:
                 #roll back to already started resources in reverse order so booot failure doesnt leak open connections
-                await self.stop_all()
+                await asyncio.shield(self.stop_all())
                 raise
             self._started.append(component)
 
     async def stop_all(self) -> None:
-        errors: list[Exception] = [] 
+        errors: list[Exception] = []
         #stop in reverse order like LIFO
         while self._started:
             component = self._started.pop()
-            try: 
-                await component.stop()
+            try:
+                async with asyncio.timeout(self._stop_timeout):
+                    await component.stop()
             except Exception as exc:
                 #collect errors, not raising to allow graceful shutdown
                 errors.append(exc)
         if errors:
             raise ExceptionGroup("One or more lifecycle components failed to stop", errors)
 
+    async def _run_health_check(self, component: Lifecycle) -> HealthReport:
+        async with asyncio.timeout(self._health_timeout):
+            return await component.health_check()
+
     async def health_check_all(self) -> dict[str, HealthReport]:
         #snapshot the current list so conc registrations cant shift indices while gather() is awaiting
         components = list(self._components)
         #return_exceptions = True prevents one crashing probe from aborting visiblity into other deps
-        results =  await asyncio.gather(
-            *(component.health_check() for component in components),
+        results = await asyncio.gather(
+            *(self._run_health_check(component) for component in components),
             return_exceptions=True,
         )
         reports: dict[str, HealthReport] = {}
@@ -110,4 +133,3 @@ class LifecycleManager:
         return reports
 
 __all__ = ["HealthReport", "HealthStatus", "Lifecycle", "LifecycleManager"]
-
