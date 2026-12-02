@@ -1,17 +1,16 @@
-# Ensures retried non-idempotent operations (charges, signups, emails) execute at most once per key.
+# Pure in-process idempotency coordinator + store protocol (DB adapter lives in db/idempotency.py).
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import math
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any, Protocol, TypeVar, runtime_checkable
-
-from sqlalchemy import Column, DateTime, MetaData, String, Table, delete, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from argus_forge.core.clock import DEFAULT_CLOCK, Clock
 from argus_forge.core.errors import ConfigurationError, ConflictError, IdempotencyConflictError
@@ -23,6 +22,30 @@ T = TypeVar("T")
 class IdempotencyStatus(StrEnum):
     IN_PROGRESS = "IN_PROGRESS"
     COMPLETED = "COMPLETED"
+
+
+@runtime_checkable
+class IdempotencyRecordLike(Protocol):
+    @property
+    def key(self) -> str: ...
+
+    @property
+    def request_hash(self) -> str: ...
+
+    @property
+    def status(self) -> str: ...
+
+    @property
+    def response_payload(self) -> Any: ...
+
+
+@runtime_checkable
+class AcquireOutcomeLike(Protocol):
+    @property
+    def acquired(self) -> bool: ...
+
+    @property
+    def record(self) -> IdempotencyRecordLike | None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,7 +72,7 @@ class IdempotencyStore(Protocol):
         *,
         request_hash: str,
         ttl_seconds: float,
-    ) -> AcquireOutcome: ...
+    ) -> AcquireOutcomeLike: ...
 
     async def complete(
         self,
@@ -69,9 +92,17 @@ def compute_request_hash(payload: Any) -> str:
 
 
 class InMemoryIdempotencyStore:
-    def __init__(self, *, clock: Clock = DEFAULT_CLOCK) -> None:
+    def __init__(
+        self,
+        *,
+        max_keys: int | None = 10_000,
+        clock: Clock = DEFAULT_CLOCK,
+    ) -> None:
+        if max_keys is not None and max_keys < 1:
+            raise ConfigurationError("max_keys must be >= 1 when set", details={"max_keys": max_keys})
+        self._max_keys = max_keys
         self._clock = clock
-        self._records: dict[str, IdempotencyRecord] = {}
+        self._records: OrderedDict[str, IdempotencyRecord] = OrderedDict()
 
     def _evict_if_expired(self, key: str, now: datetime) -> IdempotencyRecord | None:
         record = self._records.get(key)
@@ -90,7 +121,16 @@ class InMemoryIdempotencyStore:
         now = self._clock.utc_now()
         existing = self._evict_if_expired(key, now)
         if existing is not None:
+            self._records.move_to_end(key)
             return AcquireOutcome(acquired=False, record=existing)
+
+        if self._max_keys is not None and len(self._records) >= self._max_keys:
+            # Prefer evicting expired keys first; fall back to oldest LRU entry to cap memory.
+            expired_keys = [k for k, v in self._records.items() if v.expires_at <= now]
+            for ek in expired_keys:
+                self._records.pop(ek, None)
+            if len(self._records) >= self._max_keys:
+                self._records.popitem(last=False)
 
         record = IdempotencyRecord(
             key=key,
@@ -121,127 +161,16 @@ class InMemoryIdempotencyStore:
             created_at=existing.created_at,
             expires_at=existing.expires_at,
         )
+        self._records.move_to_end(key)
 
     async def release(self, key: str, *, request_hash: str) -> None:
         existing = self._records.get(key)
-        if existing is not None and existing.request_hash == request_hash and existing.status == IdempotencyStatus.IN_PROGRESS:
+        if (
+            existing is not None
+            and existing.request_hash == request_hash
+            and existing.status == IdempotencyStatus.IN_PROGRESS
+        ):
             self._records.pop(key, None)
-
-
-_METADATA = MetaData()
-
-idempotency_keys_table = Table(
-    "argus_idempotency_keys",
-    _METADATA,
-    Column("key", String(255), primary_key=True),
-    Column("request_hash", String(64), nullable=False),
-    Column("status", String(32), nullable=False),
-    Column("response_json", String, nullable=True),
-    Column("created_at", DateTime(timezone=True), nullable=False),
-    Column("expires_at", DateTime(timezone=True), nullable=False),
-)
-
-
-class PostgresIdempotencyStore:
-    def __init__(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        *,
-        clock: Clock = DEFAULT_CLOCK,
-    ) -> None:
-        self._session_factory = session_factory
-        self._clock = clock
-
-    async def try_acquire(
-        self,
-        key: str,
-        *,
-        request_hash: str,
-        ttl_seconds: float,
-    ) -> AcquireOutcome:
-        now = self._clock.utc_now()
-        expires_at = now + timedelta(seconds=ttl_seconds)
-        async with self._session_factory() as session:
-            async with session.begin():
-                # Prune an expired row for this key first so expired keys can be safely reused.
-                await session.execute(
-                    delete(idempotency_keys_table).where(
-                        idempotency_keys_table.c.key == key,
-                        idempotency_keys_table.c.expires_at <= now,
-                    )
-                )
-                stmt = (
-                    pg_insert(idempotency_keys_table)
-                    .values(
-                        key=key,
-                        request_hash=request_hash,
-                        status=str(IdempotencyStatus.IN_PROGRESS),
-                        response_json=None,
-                        created_at=now,
-                        expires_at=expires_at,
-                    )
-                    .on_conflict_do_nothing(index_elements=[idempotency_keys_table.c.key])
-                    .returning(idempotency_keys_table.c.key)
-                )
-                inserted = (await session.execute(stmt)).scalar_one_or_none()
-                if inserted is not None:
-                    return AcquireOutcome(
-                        acquired=True,
-                        record=IdempotencyRecord(
-                            key=key,
-                            request_hash=request_hash,
-                            status=IdempotencyStatus.IN_PROGRESS,
-                            response_payload=None,
-                            created_at=now,
-                            expires_at=expires_at,
-                        ),
-                    )
-                row = (
-                    await session.execute(
-                        select(idempotency_keys_table).where(idempotency_keys_table.c.key == key)
-                    )
-                ).mappings().one()
-                return AcquireOutcome(
-                    acquired=False,
-                    record=IdempotencyRecord(
-                        key=row["key"],
-                        request_hash=row["request_hash"],
-                        status=IdempotencyStatus(row["status"]),
-                        response_payload=json.loads(row["response_json"]) if row["response_json"] is not None else None,
-                        created_at=row["created_at"],
-                        expires_at=row["expires_at"],
-                    ),
-                )
-
-    async def complete(
-        self,
-        key: str,
-        *,
-        request_hash: str,
-        response_payload: Any,
-    ) -> None:
-        encoded = json.dumps(response_payload, separators=(",", ":"))
-        async with self._session_factory() as session:
-            async with session.begin():
-                await session.execute(
-                    idempotency_keys_table.update()
-                    .where(
-                        idempotency_keys_table.c.key == key,
-                        idempotency_keys_table.c.request_hash == request_hash,
-                    )
-                    .values(status=str(IdempotencyStatus.COMPLETED), response_json=encoded)
-                )
-
-    async def release(self, key: str, *, request_hash: str) -> None:
-        async with self._session_factory() as session:
-            async with session.begin():
-                await session.execute(
-                    delete(idempotency_keys_table).where(
-                        idempotency_keys_table.c.key == key,
-                        idempotency_keys_table.c.request_hash == request_hash,
-                        idempotency_keys_table.c.status == str(IdempotencyStatus.IN_PROGRESS),
-                    )
-                )
 
 
 class IdempotencyExecutor:
@@ -252,8 +181,8 @@ class IdempotencyExecutor:
         ttl_seconds: float = 86_400.0,
         metrics: Metrics = NOOP_METRICS,
     ) -> None:
-        if ttl_seconds <= 0:
-            raise ConfigurationError("ttl_seconds must be > 0", details={"ttl_seconds": ttl_seconds})
+        if not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
+            raise ConfigurationError("ttl_seconds must be a finite number > 0", details={"ttl_seconds": ttl_seconds})
         self._store = store
         self._ttl_seconds = ttl_seconds
         self._metrics = metrics
@@ -282,7 +211,7 @@ class IdempotencyExecutor:
                     f"Idempotency key {key!r} already used with a different payload",
                     details={"key": key},
                 )
-            if outcome.record.status == IdempotencyStatus.IN_PROGRESS:
+            if str(outcome.record.status) == str(IdempotencyStatus.IN_PROGRESS):
                 # Another worker is actively running this exact request right now; caller can retry shortly.
                 raise ConflictError(
                     f"Request for idempotency key {key!r} is still in progress",
@@ -293,9 +222,20 @@ class IdempotencyExecutor:
 
         try:
             result = await fn()
-        except BaseException:
-            # Release lock so a transient crash or cancellation allows the caller to safely retry with the same key.
-            await self._store.release(key, request_hash=request_hash)
+        except BaseException as exc:
+            # Shield release so outer Task cancellation does not strand the IN_PROGRESS lock until TTL expiry.
+            release_task = asyncio.create_task(self._store.release(key, request_hash=request_hash))
+            while not release_task.done():
+                try:
+                    await asyncio.shield(release_task)
+                except asyncio.CancelledError:
+                    continue
+            # Await cleanly to propagate any unexpected store error unless we're already unwinding BaseException.
+            try:
+                await release_task
+            except Exception:
+                if isinstance(exc, Exception):
+                    pass
             raise
 
         await self._store.complete(key, request_hash=request_hash, response_payload=result)
@@ -305,12 +245,12 @@ class IdempotencyExecutor:
 
 __all__ = [
     "AcquireOutcome",
+    "AcquireOutcomeLike",
     "IdempotencyExecutor",
     "IdempotencyRecord",
+    "IdempotencyRecordLike",
     "IdempotencyStatus",
     "IdempotencyStore",
     "InMemoryIdempotencyStore",
-    "PostgresIdempotencyStore",
     "compute_request_hash",
-    "idempotency_keys_table",
 ]
