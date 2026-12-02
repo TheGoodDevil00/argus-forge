@@ -51,6 +51,7 @@ src = ["src", "tests", "examples"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC"]
+ignore = ["E501", "UP046", "UP047"]
 
 [tool.mypy]
 python_version = "3.12"
