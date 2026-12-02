@@ -113,6 +113,12 @@ class EnvReader:
             )
         return value
 
+    def get_optional_bool(self, name: str) -> bool | None:
+        raw = self._raw(name)
+        if raw is None:
+            return None
+        return self.get_bool(name, False)
+
     def get_bool(self, name: str, default: bool) -> bool:
         raw = self._raw(name)
         if raw is None:
