@@ -99,7 +99,7 @@ class MailSender:
             await self._rate_limiter.acquire(self._rate_limit_key, wait=True, context=context)
 
         async def _call_transport() -> str:
-            return await self._transport.send(message)
+            return await self._transport.send(message, context=context)
 
         if self._breaker is not None:
             return await self._breaker.call(_call_transport)
@@ -124,17 +124,17 @@ class MailSender:
                 context=context,
             )
         except SmtpTransportError as exc:
-            # Hard-bounce classifications (5.1.1 user unknown, etc.) automatically suppress single-recipient mail.
-            if (
-                exc.classification.outcome == SmtpOutcome.SUPPRESS
-                and self._suppression is not None
-                and len(filtered.all_recipients) == 1
-            ):
-                await self._suppression.suppress(
-                    filtered.all_recipients[0],
-                    reason=SuppressionReason.HARD_BOUNCE,
-                    detail=str(exc),
-                )
+            if self._suppression is not None:
+                # Suppress every hard-bounced address reported by SMTPRecipientsRefused or partial refusal.
+                to_suppress = list(exc.suppress_recipients)
+                if not to_suppress and exc.classification.outcome == SmtpOutcome.SUPPRESS and len(filtered.all_recipients) == 1:
+                    to_suppress = list(filtered.all_recipients)
+                for bad_addr in to_suppress:
+                    await self._suppression.suppress(
+                        bad_addr,
+                        reason=SuppressionReason.HARD_BOUNCE,
+                        detail=str(exc),
+                    )
             raise
 
         self._metrics.increment("mail_delivered_total")
