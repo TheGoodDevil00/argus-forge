@@ -5,6 +5,7 @@ import pytest
 
 from argus_forge.testing.conformance import (
     verify_circuit_breaker_vectors,
+    verify_error_vectors,
     verify_idempotency_vectors,
     verify_keyset_pagination_vectors,
     verify_rate_limiter_vectors,
@@ -37,3 +38,7 @@ def test_smtp_classify_conformance() -> None:
 
 def test_idempotency_conformance() -> None:
     verify_idempotency_vectors()
+
+
+def test_errors_conformance() -> None:
+    verify_error_vectors()

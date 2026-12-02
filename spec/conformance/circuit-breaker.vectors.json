@@ -1,23 +1,67 @@
 {
-  "version": 1,
-  "config": {
-    "failure_threshold": 2,
-    "recovery_timeout_seconds": 10.0,
-    "success_threshold": 2,
-    "half_open_max_calls": 1
-  },
-  "steps": [
-    { "action": "call", "outcome": "permanent_error", "expected_allowed": true, "expected_state": "CLOSED" },
-    { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "CLOSED" },
-    { "action": "call", "outcome": "ok", "expected_allowed": true, "expected_state": "CLOSED" },
-    { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "CLOSED" },
-    { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "OPEN" },
-    { "action": "call", "outcome": "ok", "expected_allowed": false, "expected_state": "OPEN" },
-    { "action": "advance", "seconds": 9.0, "expected_state": "OPEN" },
-    { "action": "advance", "seconds": 1.0, "expected_state": "HALF_OPEN" },
-    { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "OPEN" },
-    { "action": "advance", "seconds": 10.0, "expected_state": "HALF_OPEN" },
-    { "action": "call", "outcome": "ok", "expected_allowed": true, "expected_state": "HALF_OPEN" },
-    { "action": "call", "outcome": "ok", "expected_allowed": true, "expected_state": "CLOSED" }
+  "version": 2,
+  "scenarios": [
+    {
+      "name": "basic_lifecycle",
+      "config": {
+        "failure_threshold": 2,
+        "recovery_timeout_seconds": 10.0,
+        "success_threshold": 2,
+        "half_open_max_calls": 1
+      },
+      "steps": [
+        { "action": "call", "outcome": "permanent_error", "expected_allowed": true, "expected_state": "CLOSED" },
+        { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "CLOSED" },
+        { "action": "call", "outcome": "ok", "expected_allowed": true, "expected_state": "CLOSED" },
+        { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "CLOSED" },
+        { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "OPEN" },
+        { "action": "call", "outcome": "ok", "expected_allowed": false, "expected_state": "OPEN" },
+        { "action": "advance", "seconds": 9.0, "expected_state": "OPEN" },
+        { "action": "advance", "seconds": 1.0, "expected_state": "HALF_OPEN" },
+        { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "OPEN" },
+        { "action": "advance", "seconds": 10.0, "expected_state": "HALF_OPEN" },
+        { "action": "call", "outcome": "ok", "expected_allowed": true, "expected_state": "HALF_OPEN" },
+        { "action": "call", "outcome": "ok", "expected_allowed": true, "expected_state": "CLOSED" }
+      ]
+    },
+    {
+      "name": "half_open_max_calls_and_cancellation",
+      "config": {
+        "failure_threshold": 1,
+        "recovery_timeout_seconds": 5.0,
+        "success_threshold": 2,
+        "half_open_max_calls": 2
+      },
+      "steps": [
+        { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "OPEN" },
+        { "action": "advance", "seconds": 5.0, "expected_state": "HALF_OPEN" },
+        { "action": "start_probe", "probe_id": "p1", "expected_allowed": true, "expected_state": "HALF_OPEN" },
+        { "action": "start_probe", "probe_id": "p2", "expected_allowed": true, "expected_state": "HALF_OPEN" },
+        { "action": "call", "outcome": "ok", "expected_allowed": false, "expected_state": "HALF_OPEN" },
+        { "action": "cancel_probe", "probe_id": "p1", "expected_state": "HALF_OPEN" },
+        { "action": "start_probe", "probe_id": "p3", "expected_allowed": true, "expected_state": "HALF_OPEN" },
+        { "action": "finish_probe", "probe_id": "p2", "outcome": "ok", "expected_state": "HALF_OPEN" },
+        { "action": "finish_probe", "probe_id": "p3", "outcome": "ok", "expected_state": "CLOSED" }
+      ]
+    },
+    {
+      "name": "stale_probe_generation_isolation",
+      "config": {
+        "failure_threshold": 1,
+        "recovery_timeout_seconds": 5.0,
+        "success_threshold": 2,
+        "half_open_max_calls": 2
+      },
+      "steps": [
+        { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "OPEN" },
+        { "action": "advance", "seconds": 5.0, "expected_state": "HALF_OPEN" },
+        { "action": "start_probe", "probe_id": "stale_p", "expected_allowed": true, "expected_state": "HALF_OPEN" },
+        { "action": "call", "outcome": "transient_error", "expected_allowed": true, "expected_state": "OPEN" },
+        { "action": "advance", "seconds": 5.0, "expected_state": "HALF_OPEN" },
+        { "action": "finish_probe", "probe_id": "stale_p", "outcome": "ok", "expected_state": "HALF_OPEN" },
+        { "action": "call", "outcome": "ok", "expected_allowed": true, "expected_state": "HALF_OPEN" },
+        { "action": "call", "outcome": "ok", "expected_allowed": true, "expected_state": "CLOSED" }
+      ]
+    }
   ]
 }

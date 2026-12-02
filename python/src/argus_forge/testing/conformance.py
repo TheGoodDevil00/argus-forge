@@ -1,16 +1,36 @@
 # Loads language-neutral spec/conformance/*.vectors.json files and verifies Python parity.
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import random
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from argus_forge.concurrency.idempotency import compute_request_hash
 from argus_forge.concurrency.rate_limiter import TokenBucketRateLimiter
-from argus_forge.core.errors import CircuitOpenError, ConfigurationError, PermanentError, TransientError
+from argus_forge.core.errors import (
+    ArgusError,
+    BackpressureError,
+    CircuitOpenError,
+    ConfigurationError,
+    ConflictError,
+    ErrorCode,
+    ExternalDependencyError,
+    IdempotencyConflictError,
+    NotFoundError,
+    OperationCanceledError,
+    OperationTimeoutError,
+    PermanentError,
+    RetryExhaustedError,
+    TransientError,
+    http_status_for_error,
+)
+from argus_forge.db.idempotency import _canonical_request_hash
 from argus_forge.db.pagination import CursorDirection, decode_cursor, encode_cursor
 from argus_forge.mail.classify import classify_smtp_reply
 from argus_forge.resilience.backoff import (
@@ -30,9 +50,9 @@ def default_conformance_dir() -> Path:
 
 
 def load_vectors(filename: str, *, conformance_dir: Path | None = None) -> dict[str, Any]:
-    base = default_conformance_dir() if conformance_dir is None else conformance_dir
-    path = base / filename
-    return json.loads(path.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+    root = default_conformance_dir() if conformance_dir is None else conformance_dir
+    path = root / filename
+    return dict(json.loads(path.read_text(encoding="utf-8")))
 
 
 def verify_retry_backoff_vectors(*, conformance_dir: Path | None = None) -> None:
@@ -71,11 +91,11 @@ def verify_retry_backoff_vectors(*, conformance_dir: Path | None = None) -> None
                 assert float(case["min"]) <= delay <= float(case["max"]), (vec["name"], case, delay)
 
 
-async def verify_circuit_breaker_vectors(*, conformance_dir: Path | None = None) -> None:
-    data = load_vectors("circuit-breaker.vectors.json", conformance_dir=conformance_dir)
-    cfg = data["config"]
+async def _run_breaker_scenario(scenario: dict[str, Any]) -> None:
+    cfg = scenario["config"]
     clock = FakeClock(monotonic_start=0.0)
     breaker = CircuitBreaker(
+        name=str(scenario.get("name", "conformance")),
         failure_threshold=int(cfg["failure_threshold"]),
         recovery_timeout_seconds=float(cfg["recovery_timeout_seconds"]),
         success_threshold=int(cfg["success_threshold"]),
@@ -83,33 +103,83 @@ async def verify_circuit_breaker_vectors(*, conformance_dir: Path | None = None)
         clock=clock,
     )
 
-    async def _ok() -> str:
-        return "ok"
-
-    async def _transient() -> str:
-        raise TransientError("transient")
-
-    async def _permanent() -> str:
+    async def _outcome_fn(outcome: str) -> str:
+        if outcome == "ok":
+            return "ok"
+        if outcome == "transient_error":
+            raise TransientError("transient")
         raise PermanentError("permanent")
 
-    for step in data["steps"]:
-        if step["action"] == "advance":
-            clock.advance(float(step["seconds"]))
-            assert str(breaker.state) == step["expected_state"]
-            continue
+    probes: dict[str, tuple[asyncio.Task[str], asyncio.Event, dict[str, str]]] = {}
+    try:
+        for step in scenario["steps"]:
+            action = step["action"]
+            if action == "advance":
+                clock.advance(float(step["seconds"]))
+                assert str(breaker.state) == step["expected_state"], (scenario.get("name"), step)
+            elif action == "call":
+                allowed = True
+                outcome_name = str(step["outcome"])
 
-        outcome = step["outcome"]
-        fn = {"ok": _ok, "transient_error": _transient, "permanent_error": _permanent}[outcome]
-        allowed = True
-        try:
-            await breaker.call(fn)
-        except CircuitOpenError:
-            allowed = False
-        except (TransientError, PermanentError):
-            pass
+                async def _call_fn(outcome: str = outcome_name) -> str:
+                    return await _outcome_fn(outcome)
 
-        assert allowed is bool(step["expected_allowed"]), step
-        assert str(breaker.state) == step["expected_state"], step
+                try:
+                    await breaker.call(_call_fn)
+                except CircuitOpenError:
+                    allowed = False
+                except (TransientError, PermanentError):
+                    pass
+                assert allowed is bool(step["expected_allowed"]), (scenario.get("name"), step)
+                assert str(breaker.state) == step["expected_state"], (scenario.get("name"), step)
+            elif action == "start_probe":
+                probe_id = str(step["probe_id"])
+                gate = asyncio.Event()
+                outcome_box: dict[str, str] = {"outcome": "ok"}
+
+                async def _held(g: asyncio.Event = gate, box: dict[str, str] = outcome_box) -> str:
+                    await g.wait()
+                    return await _outcome_fn(box["outcome"])
+
+                task = asyncio.create_task(breaker.call(_held))
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                allowed = True
+                if task.done():
+                    exc = task.exception()
+                    if isinstance(exc, CircuitOpenError):
+                        allowed = False
+                else:
+                    probes[probe_id] = (task, gate, outcome_box)
+                assert allowed is bool(step["expected_allowed"]), (scenario.get("name"), step)
+                assert str(breaker.state) == step["expected_state"], (scenario.get("name"), step)
+            elif action == "cancel_probe":
+                task, _, _ = probes.pop(str(step["probe_id"]))
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+                assert str(breaker.state) == step["expected_state"], (scenario.get("name"), step)
+            elif action == "finish_probe":
+                task, gate, outcome_box = probes.pop(str(step["probe_id"]))
+                outcome_box["outcome"] = str(step["outcome"])
+                gate.set()
+                with contextlib.suppress(TransientError, PermanentError):
+                    await task
+                assert str(breaker.state) == step["expected_state"], (scenario.get("name"), step)
+            else:
+                raise ValueError(f"Unsupported circuit breaker conformance action: {action!r}")
+    finally:
+        for task, _, _ in probes.values():
+            task.cancel()
+        if probes:
+            await asyncio.gather(*(t for t, _, _ in probes.values()), return_exceptions=True)
+
+
+async def verify_circuit_breaker_vectors(*, conformance_dir: Path | None = None) -> None:
+    data = load_vectors("circuit-breaker.vectors.json", conformance_dir=conformance_dir)
+    scenarios = data["scenarios"] if "scenarios" in data else [data]
+    for scenario in scenarios:
+        await _run_breaker_scenario(scenario)
 
 
 async def verify_rate_limiter_vectors(*, conformance_dir: Path | None = None) -> None:
@@ -132,10 +202,15 @@ async def verify_rate_limiter_vectors(*, conformance_dir: Path | None = None) ->
 
 def _hydrate_vector_value(raw: Any) -> Any:
     if isinstance(raw, dict):
-        if raw.get("type") == "datetime":
+        tag = raw.get("type")
+        if tag == "datetime":
             return datetime.fromisoformat(raw["value"])
-        if raw.get("type") == "uuid":
+        if tag == "date":
+            return date.fromisoformat(raw["value"])
+        if tag == "uuid":
             return UUID(raw["value"])
+        if tag == "decimal":
+            return Decimal(raw["value"])
     return raw
 
 
@@ -143,11 +218,17 @@ def verify_keyset_pagination_vectors(*, conformance_dir: Path | None = None) -> 
     data = load_vectors("keyset-pagination.vectors.json", conformance_dir=conformance_dir)
     for item in data["round_trips"]:
         direction = CursorDirection(item["direction"])
+        raw_dirs = item.get("directions")
+        directions = [CursorDirection(d) for d in raw_dirs] if raw_dirs is not None else None
         values = [_hydrate_vector_value(v) for v in item["values"]]
-        encoded = encode_cursor(values, direction=direction)
+        encoded = encode_cursor(values, direction=direction, directions=directions)
+        if "expected_cursor" in item:
+            assert encoded == item["expected_cursor"], (item, encoded)
         decoded = decode_cursor(encoded)
         assert decoded.values == values
         assert decoded.direction == direction
+        if directions is not None:
+            assert decoded.directions == tuple(directions)
 
     for bad_cursor in data["invalid_cursors"]:
         try:
@@ -172,13 +253,49 @@ def verify_idempotency_vectors(*, conformance_dir: Path | None = None) -> None:
     data = load_vectors("idempotency.vectors.json", conformance_dir=conformance_dir)
     for case in data["cases"]:
         digest = compute_request_hash(case["payload"])
+        db_digest = _canonical_request_hash(case["payload"])
         assert digest == case["expected_sha256"], (case["name"], digest)
+        assert db_digest == case["expected_sha256"], (case["name"], db_digest)
+
+    for bad in ({"bad": {1, 2}}, {"bad": float("nan")}):
+        for fn in (compute_request_hash, _canonical_request_hash):
+            try:
+                fn(bad)
+                raise AssertionError(f"Expected ConfigurationError for non-JSON payload {bad!r}")
+            except ConfigurationError:
+                pass
+
+
+def verify_error_vectors(*, conformance_dir: Path | None = None) -> None:
+    error_classes: dict[ErrorCode, type[ArgusError]] = {
+        ErrorCode.UNKNOWN: PermanentError,
+        ErrorCode.CONFIGURATION: ConfigurationError,
+        ErrorCode.TIMEOUT: OperationTimeoutError,
+        ErrorCode.CANCELED: OperationCanceledError,
+        ErrorCode.BACKPRESSURE: BackpressureError,
+        ErrorCode.RATE_LIMIT: TransientError,
+        ErrorCode.CIRCUIT_OPEN: CircuitOpenError,
+        ErrorCode.RETRY_EXHAUSTED: RetryExhaustedError,
+        ErrorCode.CONFLICT: ConflictError,
+        ErrorCode.NOT_FOUND: NotFoundError,
+        ErrorCode.IDEMPOTENCY_CONFLICT: IdempotencyConflictError,
+        ErrorCode.EXTERNAL_DEPENDENCY: ExternalDependencyError,
+    }
+    data = load_vectors("errors.vectors.json", conformance_dir=conformance_dir)
+    seen: set[ErrorCode] = set()
+    for case in data["cases"]:
+        code = ErrorCode(case["code"])
+        seen.add(code)
+        assert error_classes[code].default_retryable is bool(case["default_retryable"]), case
+        assert http_status_for_error(code) == int(case["http_status"]), case
+    assert seen == set(ErrorCode)
 
 
 __all__ = [
     "default_conformance_dir",
     "load_vectors",
     "verify_circuit_breaker_vectors",
+    "verify_error_vectors",
     "verify_idempotency_vectors",
     "verify_keyset_pagination_vectors",
     "verify_rate_limiter_vectors",
