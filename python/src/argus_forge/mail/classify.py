@@ -1,9 +1,9 @@
 # Pure SMTP reply-code and enhanced-status-code classifier matching spec/conformance/smtp-classify.vectors.json.
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import StrEnum
-import re
 
 _ENHANCED_CODE_RE = re.compile(r"\b([245]\.\d{1,3}\.\d{1,3})\b")
 
