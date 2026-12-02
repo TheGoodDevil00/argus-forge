@@ -45,7 +45,13 @@ def smtp_test_endpoint() -> tuple[str, int]:
 async def pg_engine(integration_dsn: str) -> AsyncIterator[DatabaseEngine]:
     if os.getenv("ARGUS_RUN_INTEGRATION") != "1":
         pytest.skip("Set ARGUS_RUN_INTEGRATION=1 with deploy/docker-compose.yml running")
-    db = DatabaseEngine(DatabaseSettings(dsn=SecretStr(integration_dsn)))
+    pgbouncer = os.getenv("ARGUS_TEST_PGBOUNCER") == "1"
+    db = DatabaseEngine(
+        DatabaseSettings(
+            dsn=SecretStr(integration_dsn),
+            pgbouncer_transaction_mode=pgbouncer,
+        )
+    )
     await db.start()
     try:
         yield db
