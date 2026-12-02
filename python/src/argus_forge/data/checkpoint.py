@@ -1,9 +1,9 @@
 # Resumable job checkpoint persistence (in-memory and Postgres-backed).
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime
-import json
 from typing import Any, Protocol, runtime_checkable
 
 from sqlalchemy import Column, DateTime, MetaData, String, Table, Text, delete, select
