@@ -8,7 +8,14 @@ from html import unescape
 from pathlib import Path
 from typing import Any
 
-from jinja2 import BaseLoader, DictLoader, Environment, FileSystemLoader, StrictUndefined
+from jinja2 import (
+    BaseLoader,
+    DictLoader,
+    Environment,
+    FileSystemLoader,
+    StrictUndefined,
+    TemplateNotFound,
+)
 
 from argus_forge.core.errors import ConfigurationError
 
@@ -63,7 +70,8 @@ class TemplateRenderer:
         try:
             self._env.get_template(name)
             return True
-        except Exception:
+        except TemplateNotFound:
+            # Never swallow TemplateSyntaxError; broken template syntax must fail loudly.
             return False
 
     def render(self, template_name: str, context: Mapping[str, Any] | None = None) -> RenderedEmail:
