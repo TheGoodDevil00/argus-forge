@@ -1,7 +1,7 @@
-# Batched chunk inserts, Postgres ON CONFLICT upserts, and high-throughput COPY loading.
+# Batched chunk inserts, Postgres ON CONFLICT upserts, and streaming Postgres COPY loading.
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterable, Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import Table, insert
@@ -9,6 +9,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from argus_forge.core.errors import ConfigurationError
+
+# Postgres wire protocol binds use a signed 16-bit parameter count limit (max 32,767).
+_PG_MAX_BIND_PARAMS = 32_767
 
 
 def _chunked(items: Iterable[Any], chunk_size: int) -> Iterator[list[Any]]:
@@ -24,6 +27,13 @@ def _chunked(items: Iterable[Any], chunk_size: int) -> Iterator[list[Any]]:
         yield batch
 
 
+def _effective_chunk_size(requested: int, num_columns: int) -> int:
+    if requested < 1:
+        raise ConfigurationError("chunk_size must be >= 1", details={"chunk_size": requested})
+    safe_cols = max(1, num_columns)
+    return max(1, min(requested, _PG_MAX_BIND_PARAMS // safe_cols))
+
+
 async def bulk_insert_chunks(
     session: AsyncSession,
     table: Table,
@@ -31,9 +41,19 @@ async def bulk_insert_chunks(
     *,
     chunk_size: int = 1000,
 ) -> int:
-    # Chunking avoids exceeding Postgres's 65,535 bind-parameter protocol limit per statement.
+    row_iter = iter(rows)
+    first = next(row_iter, None)
+    if first is None:
+        return 0
+
+    eff_size = _effective_chunk_size(chunk_size, max(len(first), len(table.columns)))
+
+    def _with_first() -> Iterator[Mapping[str, Any]]:
+        yield first
+        yield from row_iter
+
     total = 0
-    for chunk in _chunked(rows, chunk_size):
+    for chunk in _chunked(_with_first(), eff_size):
         await session.execute(insert(table), chunk)
         total += len(chunk)
     return total
@@ -51,8 +71,19 @@ async def bulk_upsert_chunks(
     if not conflict_columns:
         raise ConfigurationError("conflict_columns must be non-empty")
 
+    row_iter = iter(rows)
+    first = next(row_iter, None)
+    if first is None:
+        return 0
+
+    eff_size = _effective_chunk_size(chunk_size, max(len(first), len(table.columns)))
+
+    def _with_first() -> Iterator[Mapping[str, Any]]:
+        yield first
+        yield from row_iter
+
     total = 0
-    for chunk in _chunked(rows, chunk_size):
+    for chunk in _chunked(_with_first(), eff_size):
         stmt = pg_insert(table).values(chunk)
         if update_columns:
             set_map = {col: getattr(stmt.excluded, col) for col in update_columns}
@@ -64,19 +95,25 @@ async def bulk_upsert_chunks(
     return total
 
 
+def _parse_copy_count(status: Any) -> int:
+    if isinstance(status, str) and status.startswith("COPY "):
+        try:
+            return int(status.split(" ", 1)[1])
+        except ValueError:
+            pass
+    return 0
+
+
 async def copy_records_postgres(
     session: AsyncSession,
     table_name: str,
     *,
     columns: Sequence[str],
-    records: Iterable[Sequence[Any]],
+    records: Iterable[Sequence[Any]] | AsyncIterable[Sequence[Any]],
     schema_name: str | None = None,
 ) -> int:
     if not columns:
         raise ConfigurationError("columns must be non-empty for COPY")
-    record_list = list(records)
-    if not record_list:
-        return 0
 
     conn = await session.connection()
     raw_conn = await conn.get_raw_connection()
@@ -86,14 +123,14 @@ async def copy_records_postgres(
             "copy_records_postgres requires an asyncpg-backed PostgreSQL connection",
             details={"table_name": table_name},
         )
-    # Uses Postgres binary/wire COPY protocol, bypassing SQL parsing and per-row bind overhead.
-    await driver_conn.copy_records_to_table(
+    # Pass iterable / async iterable directly so asyncpg streams COPY wire frames in constant memory.
+    status = await driver_conn.copy_records_to_table(
         table_name,
-        records=record_list,
+        records=records,
         columns=list(columns),
         schema_name=schema_name,
     )
-    return len(record_list)
+    return _parse_copy_count(status)
 
 
 __all__ = [
