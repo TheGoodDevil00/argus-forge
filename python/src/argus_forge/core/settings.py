@@ -1,6 +1,7 @@
 from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
+import math
 import os
 from .errors import ConfigurationError
 
@@ -98,6 +99,11 @@ class EnvReader:
                     f"Invalid float for {self._key(name)}",
                     details={"env_var": self._key(name), "value": raw},
                 ) from exc
+        if not math.isfinite(value):
+            raise ConfigurationError(
+                f"{self._key(name)} must be a finite float",
+                details={"env_var": self._key(name), "value": raw},
+            )
         if min_value is not None and value < min_value:
             raise ConfigurationError(
                 f"{self._key(name)} must be >= {min_value}",
@@ -145,9 +151,9 @@ class CoreSettings:
             )
         # Normalize casing so logging setup doesn't have to handle "info" vs "INFO".
         object.__setattr__(self, "log_level", normalized_level)
-        if self.default_timeout_seconds <= 0:
+        if not math.isfinite(self.default_timeout_seconds) or self.default_timeout_seconds <= 0:
             raise ConfigurationError(
-                "default_timeout_seconds must be > 0",
+                "default_timeout_seconds must be a finite number > 0",
                 details={"default_timeout_seconds": self.default_timeout_seconds},
             )
 
