@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  python-quality:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync --extra dev
+      - name: Lint (ruff)
+        run: uv run ruff check src tests examples ../benchmarks
+      - name: Typecheck (mypy)
+        run: uv run mypy src
+      - name: Architecture boundaries (import-linter)
+        run: uv run lint-imports
+      - name: Unit, conformance, and stress tests
+        run: uv run pytest tests/unit tests/conformance tests/stress
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: argus
+          POSTGRES_PASSWORD: argus
+          POSTGRES_DB: argus_forge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U argus -d argus_forge"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      mailpit:
+        image: axllent/mailpit:latest
+        ports:
+          - 1025:1025
+          - 8025:8025
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync --extra dev
+      - name: Integration tests
+        env:
+          ARGUS_RUN_INTEGRATION: "1"
+          ARGUS_TEST_DB_DSN: postgresql+asyncpg://argus:argus@localhost:5432/argus_forge
+          ARGUS_TEST_SMTP_HOST: localhost
+          ARGUS_TEST_SMTP_PORT: "1025"
+        run: uv run pytest tests/integration
