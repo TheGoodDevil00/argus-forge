@@ -11,6 +11,7 @@ from sqlalchemy.exc import DBAPIError
 from argus_forge.core.errors import ConfigurationError
 from argus_forge.db.bulk import _effective_chunk_size
 from argus_forge.db.engine import DatabaseSettings, create_engine_and_session_factory
+from argus_forge.db.idempotency import _serialize_response_json
 from argus_forge.db.locking import advisory_lock_id, advisory_session_lock, for_update
 from argus_forge.db.outbox import OutboxEvent, OutboxRelay, OutboxStatus
 from argus_forge.db.pagination import (
@@ -230,3 +231,11 @@ def test_db_settings_pgbouncer_client_pool_override() -> None:
     assert cfg.pgbouncer_prepared_statements is True
     engine, _ = create_engine_and_session_factory(cfg)
     assert engine.pool.__class__.__name__ != "NullPool"
+
+
+def test_postgres_idempotency_strict_json_response_serialization() -> None:
+    assert _serialize_response_json({"note": "café"}) == '{"note":"café"}'
+    with pytest.raises(ConfigurationError):
+        _serialize_response_json({"bad": {1, 2}})
+    with pytest.raises(ConfigurationError):
+        _serialize_response_json({"bad": float("nan")})

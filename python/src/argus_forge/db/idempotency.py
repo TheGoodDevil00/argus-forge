@@ -78,6 +78,19 @@ def _canonical_request_hash(payload: Any) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
+def _serialize_response_json(payload: Any) -> str:
+    # Fail loudly with ConfigurationError instead of letting NaN/non-JSON Python objects fail unmapped.
+    try:
+        return json.dumps(
+            payload,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError("Idempotency response_payload must be strict JSON serializable") from exc
+
+
 def _build_acquire_or_get_stmt(
     *,
     key: str,
@@ -201,7 +214,7 @@ class PostgresIdempotencyStore:
         request_hash: str,
         response_payload: Any,
     ) -> None:
-        encoded = json.dumps(response_payload, separators=(",", ":"))
+        encoded = _serialize_response_json(response_payload)
         async with session_scope(self._session_factory) as session:
             await session.execute(
                 idempotency_keys_table.update()
@@ -308,7 +321,7 @@ async def execute_idempotent_tx(
                 return outcome.record.response_payload  # type: ignore[no-any-return]
 
             result = await fn(session)
-            encoded = json.dumps(result, separators=(",", ":"))
+            encoded = _serialize_response_json(result)
             await session.execute(
                 idempotency_keys_table.update()
                 .where(

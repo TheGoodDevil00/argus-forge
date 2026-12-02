@@ -16,6 +16,7 @@ Canonicalize the request payload before hashing:
 ## Postgres Storage & Acquire Semantics
 Canonical DDL: [`spec/schema/001_idempotency_keys.sql`](../schema/001_idempotency_keys.sql).
 
+- Stored `response_json` MUST be strict JSON-serializable (`ensure_ascii=False`, `allow_nan=False`); returning non-JSON objects or `NaN`/`Infinity` from handlers backed by Postgres MUST raise `ConfigurationError` (note: in-memory test stores hold arbitrary objects in-process without serialization).
 - Acquire (`try_acquire`) uses a single CTE to insert (`status = 'IN_PROGRESS'`), reclaim expired keys inline (`ON CONFLICT (key) DO UPDATE ... WHERE expires_at <= now`), or return the active row via `UNION ALL SELECT ... WHERE NOT EXISTS (SELECT 1 FROM upsert)`:
   - Avoids hot-path `DELETE` writes and keeps active `COMPLETED` replays lock-free (`ON CONFLICT ... WHERE` skips heap update).
   - Expired keys should be pruned out-of-band in bounded batches (`cleanup_expired`).
