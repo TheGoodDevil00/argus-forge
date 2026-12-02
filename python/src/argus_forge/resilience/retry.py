@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import TypeVar
 
 from argus_forge.core.clock import DEFAULT_CLOCK, Clock
-from argus_forge.core.context import OperationContext, get_current_context
+from argus_forge.core.context import OperationContext, get_current_context, use_context
 from argus_forge.core.errors import (
     ArgusError,
     ConfigurationError,
@@ -40,16 +40,24 @@ async def _sleep_with_context(
     #race backoff sleep against cooperative cancellation so long backoffs dont block graceful shutdown
     sleep_task = asyncio.create_task(clock.sleep(delay))
     cancel_task = asyncio.create_task(ctx.wait_canceled())
-    done, pending = await asyncio.wait(
-        {sleep_task, cancel_task},
-        return_when=asyncio.FIRST_COMPLETED,
-    )
-    for task in pending:
-        task.cancel()
-    #await pending cancellations to avoid task pending warnings
-    await asyncio.gather(*pending, return_exceptions=True)
-    if sleep_task in done:
-        await sleep_task
+    try:
+        done, _ = await asyncio.wait(
+            {sleep_task, cancel_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if sleep_task in done:
+            await sleep_task
+    finally:
+        for task in (sleep_task, cancel_task):
+            if not task.done():
+                task.cancel()
+        # Shield task cleanup from double-cancellation so child waiter tasks are never left orphaned.
+        while True:
+            try:
+                await asyncio.shield(asyncio.gather(sleep_task, cancel_task, return_exceptions=True))
+                break
+            except asyncio.CancelledError:
+                continue
     ctx.check_active(clock=clock)
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +91,9 @@ class RetryPolicy:
                 #fail fast before starting an attempt if the deadline already expired or shutdown started
                 ctx.check_active(clock=self.clock)
             try:
+                if ctx is not None:
+                    with use_context(ctx):
+                        return await fn()
                 return await fn()
             except Exception as exc:
                 if not self.retry_on(exc):
