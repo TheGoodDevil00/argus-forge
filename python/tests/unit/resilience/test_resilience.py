@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from argus_forge.core.context import OperationContext
+from argus_forge.core.context import OperationContext, get_current_context
 from argus_forge.core.errors import (
     CircuitOpenError,
     OperationCanceledError,
@@ -30,19 +30,24 @@ def test_backoff_strategies() -> None:
     assert 0.1 <= dj.next_delay(1) <= 1.0
 
 
-async def test_retry_policy_and_timeout() -> None:
+async def test_retry_policy_context_binding_and_timeout() -> None:
     clock = FakeClock()
     attempts = 0
+    seen_corr_ids: list[str | None] = []
 
     async def flaky() -> str:
         nonlocal attempts
         attempts += 1
+        ctx = get_current_context()
+        seen_corr_ids.append(ctx.correlation_id if ctx else None)
         if attempts < 3:
             raise TransientError("try again")
         return "ok"
 
+    explicit_ctx = OperationContext.create(correlation_id="retry-corr-1", clock=clock)
     policy = RetryPolicy(max_attempts=3, backoff=FixedBackoff(0.1), clock=clock)
-    assert await policy.execute(flaky) == "ok"
+    assert await policy.execute(flaky, context=explicit_ctx) == "ok"
+    assert seen_corr_ids == ["retry-corr-1", "retry-corr-1", "retry-corr-1"]
     assert clock.sleep_history == [0.1, 0.1]
 
     async def perm() -> None:
@@ -60,8 +65,17 @@ async def test_retry_policy_and_timeout() -> None:
     async def slow() -> None:
         await asyncio.sleep(5.0)
 
+    # Deterministic virtual-clock timeout with zero wall-clock sleep.
+    vclock = FakeClock(manual_advance=True)
+
+    async def advance_soon() -> None:
+        await asyncio.sleep(0)
+        vclock.advance(1.0)
+
+    adv_task = asyncio.create_task(advance_soon())
     with pytest.raises(OperationTimeoutError):
-        await run_with_timeout(slow, timeout_seconds=0.03)
+        await run_with_timeout(slow, timeout_seconds=1.0, clock=vclock)
+    await adv_task
 
     ctx = OperationContext.create()
     ctx.cancel()
@@ -69,26 +83,56 @@ async def test_retry_policy_and_timeout() -> None:
         await run_with_timeout(slow, timeout_seconds=5.0, context=ctx)
 
 
-async def test_circuit_breaker_lifecycle() -> None:
+async def test_circuit_breaker_lifecycle_and_generation_isolation() -> None:
     clock = FakeClock()
-    breaker = CircuitBreaker(failure_threshold=2, recovery_timeout_seconds=5.0, success_threshold=1, clock=clock)
+    breaker = CircuitBreaker(
+        failure_threshold=1,
+        recovery_timeout_seconds=5.0,
+        success_threshold=1,
+        half_open_max_calls=2,
+        clock=clock,
+    )
 
     async def fail() -> None:
         raise TransientError("err")
 
-    for _ in range(2):
-        with pytest.raises(TransientError):
-            await breaker.call(fail)
-
+    with pytest.raises(TransientError):
+        await breaker.call(fail)
     assert breaker.state == CircuitState.OPEN
-    with pytest.raises(CircuitOpenError):
-        await breaker.call(lambda: asyncio.sleep(0))
 
     clock.advance(5.0)
     assert breaker.state == CircuitState.HALF_OPEN
 
+    # Launch stale probe 1 from generation 2; probe 2 fails immediately -> OPEN -> advance -> HALF_OPEN (gen 4).
+    gate = asyncio.Event()
+
+    async def stale_probe() -> str:
+        await gate.wait()
+        return "late-success"
+
+    p1 = asyncio.create_task(breaker.call(stale_probe))
+    await asyncio.sleep(0)
+    with pytest.raises(TransientError):
+        await breaker.call(fail)
+    assert breaker.state == CircuitState.OPEN
+
+    clock.advance(5.0)
+    assert breaker.state == CircuitState.HALF_OPEN
+
+    # Let stale probe 1 from earlier generation finish; it MUST NOT close the new HALF_OPEN cycle.
+    gate.set()
+    assert await p1 == "late-success"
+    assert breaker.state == CircuitState.HALF_OPEN
+
+    # Fresh probe in current generation closes breaker cleanly.
     async def ok() -> str:
         return "recovered"
 
     assert await breaker.call(ok) == "recovered"
     assert breaker.state == CircuitState.CLOSED
+
+    # Sanity check OPEN rejection.
+    with pytest.raises(TransientError):
+        await breaker.call(fail)
+    with pytest.raises(CircuitOpenError):
+        await breaker.call(ok)
