@@ -1,9 +1,9 @@
 # Postgres row locking (FOR UPDATE / SKIP LOCKED), advisory locks, and optimistic version CAS.
 from __future__ import annotations
 
+import hashlib
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-import hashlib
 from typing import Any
 
 from sqlalchemy import Select, Table, text, update
