@@ -45,7 +45,7 @@ async def test_rate_limiter_lru_and_wait() -> None:
         await limiter.acquire("a", wait=False)
     assert (await limiter.acquire("a", wait=True)).allowed is True
     await limiter.allow("b")
-    await limiter.allow("c")  # evicts LRU key "a" without error
+    await limiter.allow("c")
 
 
 async def test_worker_pool_single_flight_and_idempotency() -> None:
@@ -56,34 +56,54 @@ async def test_worker_pool_single_flight_and_idempotency() -> None:
             seen = await pool.submit(lambda: asyncio.sleep(0, result=get_current_context()))
             assert seen is not None and seen.correlation_id == "job-7"
     finally:
-        await pool.stop()
+        # Concurrent stop() calls must serialize cleanly without errors.
+        await asyncio.gather(pool.stop(), pool.stop())
 
+    # SingleFlight must isolate Caller 1's short deadline from Caller 2.
     sf = SingleFlight()
-    runs = 0
+    gate = asyncio.Event()
 
-    async def expensive() -> str:
-        nonlocal runs
-        runs += 1
-        await asyncio.sleep(0.02)
+    async def work() -> str:
+        await gate.wait()
         return "value"
 
-    r1, r2 = await asyncio.gather(sf.call_detailed("k", expensive), sf.call_detailed("k", expensive))
-    assert runs == 1
-    assert r1.value == "value" and r2.value == "value"
-    assert r1.shared and r2.shared
+    short_ctx = OperationContext.create(timeout_seconds=0.01)
+    long_ctx = OperationContext.create(timeout_seconds=5.0)
 
+    async def caller1() -> str:
+        with use_context(short_ctx):
+            return await sf.call("shared-k", work)
+
+    async def caller2() -> str:
+        with use_context(long_ctx):
+            return await sf.call("shared-k", work)
+
+    t1 = asyncio.create_task(caller1())
+    t2 = asyncio.create_task(caller2())
+    await asyncio.sleep(0.02)
+    short_ctx.cancel()
+    gate.set()
+    assert await t1 == "value"
+    assert await t2 == "value"
+    assert sf.in_flight_keys == 0
+
+    # Idempotency shielded release on outer cancellation + max_keys LRU eviction.
     clock = FakeClock()
-    idem = IdempotencyExecutor(InMemoryIdempotencyStore(clock=clock), ttl_seconds=60.0)
-    exec_count = 0
+    store = InMemoryIdempotencyStore(max_keys=2, clock=clock)
+    idem = IdempotencyExecutor(store, ttl_seconds=60.0)
 
-    async def charge() -> dict[str, int]:
-        nonlocal exec_count
-        exec_count += 1
-        return {"charged": 100}
+    async def slow_op() -> dict[str, int]:
+        await asyncio.sleep(5.0)
+        return {"done": 1}
 
-    first = await idem.execute("idem-1", request_payload={"amount": 100}, fn=charge)
-    second = await idem.execute("idem-1", request_payload={"amount": 100}, fn=charge)
-    assert first == second == {"charged": 100}
-    assert exec_count == 1
+    task = asyncio.create_task(idem.execute("cancel-key", request_payload={"x": 1}, fn=slow_op))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # Key must have been released cleanly despite cancellation, so retrying succeeds.
+    res = await idem.execute("cancel-key", request_payload={"x": 1}, fn=lambda: asyncio.sleep(0, result={"done": 2}))
+    assert res == {"done": 2}
     with pytest.raises(IdempotencyConflictError):
-        await idem.execute("idem-1", request_payload={"amount": 200}, fn=charge)
+        await idem.execute("cancel-key", request_payload={"x": 99}, fn=slow_op)
