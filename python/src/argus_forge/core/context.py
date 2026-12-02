@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager #ensures contextvar tokens are always reset in a finally block
 from contextvars import ContextVar #isolates per request state across concurrent coroutines sharing one os thread
 from dataclasses import dataclass, field
+import math
 import uuid #uuid hex4 strings give every req/job a collision free trace id without a central generator
 from .clock import DEFAULT_CLOCK, Clock
 from .errors import ConfigurationError, OperationCanceledError, OperationTimeoutError
@@ -26,10 +27,10 @@ class OperationContext:
         timeout_seconds: float | None = None,
         clock: Clock = DEFAULT_CLOCK,
     ) -> OperationContext:
-        #rejecting negative budgets at create time rather than letting fail later
-        if timeout_seconds is not None and timeout_seconds < 0:
+        #rejecting negative or non-finite budgets at create time rather than letting fail later
+        if timeout_seconds is not None and (not math.isfinite(timeout_seconds) or timeout_seconds < 0):
             raise ConfigurationError(
-                "timout_seconds must be non-negative",
+                "timeout_seconds must be a finite number >= 0",
                 details={"timeout_seconds": timeout_seconds},
             )
         #convert relative time budget to fixed monotonic deadline
@@ -40,10 +41,10 @@ class OperationContext:
         )
 
     def with_timeout(self, timeout_seconds: float, *, clock: Clock = DEFAULT_CLOCK) -> OperationContext:
-        #guard againts negative child budgets before computing deadline
-        if timeout_seconds < 0:
+        #guard againts negative or non-finite child budgets before computing deadline
+        if not math.isfinite(timeout_seconds) or timeout_seconds < 0:
             raise ConfigurationError(
-                "timout_seconds must be non-negative",
+                "timeout_seconds must be a finite number >= 0",
                 details={"timeout_seconds": timeout_seconds},
             )
         candidate = clock.monotonic() + timeout_seconds
