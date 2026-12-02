@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
+from argus_forge.core.context import OperationContext, get_current_context, use_context
 from argus_forge.core.errors import ConfigurationError
 from argus_forge.core.metrics import NOOP_METRICS, Metrics
 
@@ -47,10 +48,25 @@ class SingleFlight:
 
         existing: _Flight[T] | None = self._flights.get(key)
         if existing is None:
-            async def _run_leader() -> T:
-                return await fn()
+            caller_ctx = get_current_context()
+            # Isolate leader execution from Caller 1's short deadline/cancellation so Follower 2 is not poisoned.
+            leader_ctx = (
+                OperationContext.create(correlation_id=caller_ctx.correlation_id)
+                if caller_ctx is not None
+                else None
+            )
 
-            # Start shared leader task synchronously between awaits so concurrent callers see it immediately.
+            async def _run_leader() -> T:
+                try:
+                    if leader_ctx is not None:
+                        with use_context(leader_ctx):
+                            return await fn()
+                    return await fn()
+                finally:
+                    # Evict key immediately upon leader completion so future calls never join a finished flight.
+                    if self._flights.get(key) is flight:
+                        self._flights.pop(key, None)
+
             task: asyncio.Task[T] = asyncio.create_task(_run_leader(), name=f"{self._name}:{key}")
             flight: _Flight[T] = _Flight(task=task)
             self._flights[key] = flight
@@ -68,7 +84,6 @@ class SingleFlight:
         finally:
             flight.waiters -= 1
             if flight.waiters == 0:
-                # Only remove if this exact flight is still registered (prevents deleting a newer flight).
                 if self._flights.get(key) is flight:
                     self._flights.pop(key, None)
                 # If every single caller abandoned the flight, cancel the orphaned task to save downstream I/O.
