@@ -1,9 +1,9 @@
 # Key-range and deterministic hash partitioning helpers for parallel batch processing.
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-import hashlib
 from typing import TypeVar
 
 from argus_forge.core.errors import ConfigurationError
