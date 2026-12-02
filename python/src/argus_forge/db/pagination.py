@@ -106,7 +106,7 @@ def encode_cursor(
             raise ConfigurationError("directions length must match values length")
         payload["directions"] = [str(d) for d in directions]
 
-    raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     # Strip '=' padding so cursors stay URL-safe in query strings without percent-encoding.
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 

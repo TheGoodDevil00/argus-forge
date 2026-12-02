@@ -1,9 +1,27 @@
 {
   "version": 1,
   "round_trips": [
-    { "values": [{ "type": "datetime", "value": "2026-12-01T10:00:00+00:00" }, 42], "direction": "asc" },
-    { "values": [1733047200, { "type": "uuid", "value": "01937d6e-91c2-7000-8000-000000000001" }], "direction": "desc" },
-    { "values": ["alpha", 999], "direction": "asc" }
+    {
+      "values": [{ "type": "datetime", "value": "2026-12-01T10:00:00+00:00" }, 42],
+      "direction": "asc",
+      "expected_cursor": "eyJ2IjoxLCJ2YWx1ZXMiOlt7Il9fYXJndXNfdF9fIjoiZGF0ZXRpbWUiLCJ2IjoiMjAyNi0xMi0wMVQxMDowMDowMCswMDowMCJ9LDQyXSwiZGlyZWN0aW9uIjoiYXNjIn0"
+    },
+    {
+      "values": [1733047200, { "type": "uuid", "value": "01937d6e-91c2-7000-8000-000000000001" }],
+      "direction": "desc",
+      "expected_cursor": "eyJ2IjoxLCJ2YWx1ZXMiOlsxNzMzMDQ3MjAwLHsiX19hcmd1c190X18iOiJ1dWlkIiwidiI6IjAxOTM3ZDZlLTkxYzItNzAwMC04MDAwLTAwMDAwMDAwMDAwMSJ9XSwiZGlyZWN0aW9uIjoiZGVzYyJ9"
+    },
+    {
+      "values": ["alpha", 999],
+      "direction": "asc",
+      "expected_cursor": "eyJ2IjoxLCJ2YWx1ZXMiOlsiYWxwaGEiLDk5OV0sImRpcmVjdGlvbiI6ImFzYyJ9"
+    },
+    {
+      "values": [{ "type": "date", "value": "2026-12-01" }, { "type": "decimal", "value": "123.45" }],
+      "direction": "desc",
+      "directions": ["desc", "asc"],
+      "expected_cursor": "eyJ2IjoxLCJ2YWx1ZXMiOlt7Il9fYXJndXNfdF9fIjoiZGF0ZSIsInYiOiIyMDI2LTEyLTAxIn0seyJfX2FyZ3VzX3RfXyI6ImRlY2ltYWwiLCJ2IjoiMTIzLjQ1In1dLCJkaXJlY3Rpb24iOiJkZXNjIiwiZGlyZWN0aW9ucyI6WyJkZXNjIiwiYXNjIl19"
+    }
   ],
   "invalid_cursors": [
     "",
@@ -11,6 +29,8 @@
     "e30",
     "eyJ2IjoxLCJ2YWx1ZXMiOlsxXSwiZGlyZWN0aW9uIjoiYXNjIn0!!!",
     "eyJ2Ijp0cnVlLCJ2YWx1ZXMiOlsxXSwiZGlyZWN0aW9uIjoiYXNjIn0",
-    "eyJ2IjoyLCJ2YWx1ZXMiOlsxXSwiZGlyZWN0aW9uIjoiYXNjIn0"
+    "eyJ2IjoyLCJ2YWx1ZXMiOlsxXSwiZGlyZWN0aW9uIjoiYXNjIn0",
+    "eyJ2IjoxLCJ2YWx1ZXMiOltdLCJkaXJlY3Rpb24iOiJhc2MifQ",
+    "eyJ2IjoxLCJ2YWx1ZXMiOlt7Il9fYXJndXNfdF9fIjoiYm9ndXMiLCJ2IjoieCJ9XSwiZGlyZWN0aW9uIjoiYXNjIn0"
   ]
 }
