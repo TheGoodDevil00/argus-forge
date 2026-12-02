@@ -3,14 +3,21 @@ from __future__ import annotations
 
 import json
 import random
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from argus_forge.concurrency.rate_limiter import TokenBucketRateLimiter
 from argus_forge.core.errors import CircuitOpenError, ConfigurationError, PermanentError, TransientError
 from argus_forge.db.pagination import CursorDirection, decode_cursor, encode_cursor
 from argus_forge.mail.classify import classify_smtp_reply
-from argus_forge.resilience.backoff import BackoffStrategy, ExponentialBackoff, FixedBackoff
+from argus_forge.resilience.backoff import (
+    BackoffStrategy,
+    DecorrelatedJitterBackoff,
+    ExponentialBackoff,
+    FixedBackoff,
+)
 from argus_forge.resilience.circuit_breaker import CircuitBreaker
 
 from .fakes import FakeClock
@@ -43,11 +50,20 @@ def verify_retry_backoff_vectors(*, conformance_dir: Path | None = None) -> None
                 jitter=bool(cfg["jitter"]),
                 rng=rng,
             )
+        elif vec["strategy"] == "decorrelated_jitter":
+            rng = random.Random(cfg["seed"]) if "seed" in cfg else random.Random()
+            strategy = DecorrelatedJitterBackoff(
+                base_seconds=float(cfg["base_seconds"]),
+                max_seconds=float(cfg["max_seconds"]),
+                rng=rng,
+            )
         else:
             raise AssertionError(f"Unknown strategy {vec['strategy']!r}")
 
+        prev_delay: float | None = None
         for case in vec["cases"]:
-            delay = strategy.next_delay(int(case["attempt"]))
+            delay = strategy.next_delay(int(case["attempt"]), prev_delay=prev_delay)
+            prev_delay = delay
             if "expected" in case:
                 assert abs(delay - float(case["expected"])) < 1e-9, (vec["name"], case, delay)
             else:
@@ -113,13 +129,23 @@ async def verify_rate_limiter_vectors(*, conformance_dir: Path | None = None) ->
         assert abs(decision.retry_after_seconds - float(step["expected_retry_after"])) < 1e-6, (step, decision)
 
 
+def _hydrate_vector_value(raw: Any) -> Any:
+    if isinstance(raw, dict):
+        if raw.get("type") == "datetime":
+            return datetime.fromisoformat(raw["value"])
+        if raw.get("type") == "uuid":
+            return UUID(raw["value"])
+    return raw
+
+
 def verify_keyset_pagination_vectors(*, conformance_dir: Path | None = None) -> None:
     data = load_vectors("keyset-pagination.vectors.json", conformance_dir=conformance_dir)
     for item in data["round_trips"]:
         direction = CursorDirection(item["direction"])
-        encoded = encode_cursor(item["values"], direction=direction)
+        values = [_hydrate_vector_value(v) for v in item["values"]]
+        encoded = encode_cursor(values, direction=direction)
         decoded = decode_cursor(encoded)
-        assert decoded.values == item["values"]
+        assert decoded.values == values
         assert decoded.direction == direction
 
     for bad_cursor in data["invalid_cursors"]:
