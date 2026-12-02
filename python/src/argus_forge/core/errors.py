@@ -1,5 +1,6 @@
-from __future__ import annotations #prevents circular imports, keeping fast fwd references 
-from collections.abc import Mapping 
+from __future__ import annotations  #prevents circular imports, keeping fast fwd references 
+
+from collections.abc import Mapping
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Any
