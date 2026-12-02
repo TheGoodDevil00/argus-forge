@@ -45,14 +45,18 @@ class SingleFlight:
         if not key:
             raise ConfigurationError("SingleFlight key must be non-empty")
 
-        flight: _Flight[T] | None = self._flights.get(key)
-        if flight is None:
+        existing: _Flight[T] | None = self._flights.get(key)
+        if existing is None:
+            async def _run_leader() -> T:
+                return await fn()
+
             # Start shared leader task synchronously between awaits so concurrent callers see it immediately.
-            task = asyncio.create_task(fn(), name=f"{self._name}:{key}")
-            flight = _Flight(task=task)
+            task: asyncio.Task[T] = asyncio.create_task(_run_leader(), name=f"{self._name}:{key}")
+            flight: _Flight[T] = _Flight(task=task)
             self._flights[key] = flight
             self._metrics.increment("single_flight_leaders_total", tags={"group": self._name})
         else:
+            flight = existing
             self._metrics.increment("single_flight_coalesced_total", tags={"group": self._name})
 
         flight.waiters += 1
