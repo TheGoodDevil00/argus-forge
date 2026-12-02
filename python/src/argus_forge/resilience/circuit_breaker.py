@@ -68,6 +68,7 @@ class CircuitBreaker:
         self._clock = clock
         self._metrics = metrics
         self._state = CircuitState.CLOSED
+        self._generation = 0
         self._failure_count = 0
         self._opened_at: float | None = None
         self._half_open_successes = 0
@@ -90,6 +91,8 @@ class CircuitBreaker:
         if old_state == new_state:
             return
         self._state = new_state
+        # Epoch counter prevents stale in-flight probes from an earlier HALF_OPEN cycle affecting a newer cycle.
+        self._generation += 1
         #reset per state counters on every transitions so that
         #stale counters dont carry over into a new cycle
         self._failure_count = 0
@@ -105,7 +108,7 @@ class CircuitBreaker:
             extra={"breaker": self._name, "from": str(old_state), "to": str(new_state)},
         )
 
-    def _before_call(self) -> bool:
+    def _before_call(self) -> tuple[bool, int]:
         current = self._refresh_state()
         if current == CircuitState.OPEN:
             remaining = 0.0
@@ -129,10 +132,12 @@ class CircuitBreaker:
                 )
             
             self._half_open_in_flight += 1
-            return True
-        return False
+            return True, self._generation
+        return False, self._generation
     
-    def _on_success(self, *, is_probe: bool) -> None:
+    def _on_success(self, *, is_probe: bool, generation: int) -> None:
+        if generation != self._generation:
+            return
         if is_probe:
             self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
         if self._state == CircuitState.HALF_OPEN:
@@ -143,7 +148,9 @@ class CircuitBreaker:
             #reset consecutive faliure streak or any success so infrequent blips dont accumulate
             self._failure_count = 0
 
-    def _on_failure(self, exc: Exception, *, is_probe: bool) -> None:
+    def _on_failure(self, exc: Exception, *, is_probe: bool, generation: int) -> None:
+        if generation != self._generation:
+            return
         if is_probe:
             self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
         if not self._trip_on(exc):
@@ -157,20 +164,20 @@ class CircuitBreaker:
                 self._transition(CircuitState.OPEN)
 
     async def call(self, fn: Callable[[], Awaitable[T]]) -> T:
-        is_probe = self._before_call()
+        is_probe, generation = self._before_call()
         try:
             result = await fn()
         except Exception as exc:
-            self._on_failure(exc, is_probe=is_probe)
+            self._on_failure(exc, is_probe=is_probe, generation=generation)
             raise
         except BaseException:
             #always free the HALF_OPEN probe slot on asyncio.CancelledError 
             #so cancellation does not wedge breaker
-            if is_probe:
-                self._half_open_in_flight = max(0, self._half_open_in_flight -1)
+            if is_probe and generation == self._generation:
+                self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
             raise
         else:
-            self._on_success(is_probe=is_probe)
+            self._on_success(is_probe=is_probe, generation=generation)
             return result
 
 __all__ = [
