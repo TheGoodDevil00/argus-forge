@@ -52,6 +52,7 @@ jobs:
           DB_HOST: postgres
           DB_NAME: argus_forge
           POOL_MODE: transaction
+          AUTH_TYPE: scram-sha-256
           MAX_CLIENT_CONN: 200
           DEFAULT_POOL_SIZE: 20
         ports:
