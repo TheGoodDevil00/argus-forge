@@ -1,8 +1,10 @@
 from __future__ import annotations
+
 import json
 import logging
 import sys
 from typing import Any, TextIO
+
 from .clock import DEFAULT_CLOCK, Clock
 from .context import get_current_context
 from .errors import ArgusError
