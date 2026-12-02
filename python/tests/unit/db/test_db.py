@@ -214,3 +214,19 @@ def test_read_write_router_lag_stickiness_and_bounds() -> None:
     assert router.select_read_factory(sticky_key="user:3")[0] == "primary"
     clock.advance(5.0)
     assert router.select_read_factory(sticky_key="user:3")[0] == "rep-1"
+
+
+def test_db_settings_pgbouncer_client_pool_override() -> None:
+    cfg = DatabaseSettings.from_env(
+        {
+            "ARGUS_DB_DSN": "postgresql+asyncpg://u:p@localhost:6432/db",
+            "ARGUS_DB_PGBOUNCER_TRANSACTION_MODE": "true",
+            "ARGUS_DB_USE_NULL_POOL": "false",
+            "ARGUS_DB_PGBOUNCER_PREPARED_STATEMENTS": "true",
+            "ARGUS_DB_POOL_SIZE": "16",
+        }
+    )
+    assert cfg.use_null_pool is False
+    assert cfg.pgbouncer_prepared_statements is True
+    engine, _ = create_engine_and_session_factory(cfg)
+    assert engine.pool.__class__.__name__ != "NullPool"
