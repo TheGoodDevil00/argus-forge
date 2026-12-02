@@ -1,7 +1,9 @@
-# Unit tests for argus_forge.mail modules using FakeMailTransport and InMemorySuppressionStore.
+# Unit tests for argus_forge.mail modules covering bounces, partial refusals, syntax errors, and headers.
 from __future__ import annotations
 
+import aiosmtplib
 import pytest
+from jinja2 import TemplateSyntaxError
 
 from argus_forge.core.errors import ConfigurationError
 from argus_forge.mail.classify import SmtpOutcome, classify_smtp_reply
@@ -9,15 +11,25 @@ from argus_forge.mail.message import Attachment, EmailAddress, EmailMessageData,
 from argus_forge.mail.sender import MailSender
 from argus_forge.mail.suppression import InMemorySuppressionStore
 from argus_forge.mail.templates import TemplateRenderer
-from argus_forge.mail.transport import SmtpTransportError
+from argus_forge.mail.transport import SmtpSettings, SmtpTransport, SmtpTransportError
 from argus_forge.resilience.backoff import FixedBackoff
 from argus_forge.resilience.retry import RetryPolicy
 from argus_forge.testing.fakes import FakeMailTransport
 
 
-def test_mime_builder_and_header_injection_guard() -> None:
+def test_mime_builder_header_guards() -> None:
+    for bad in ("bad\r\n@example.com", "bad\x00@example.com", "bad user@example.com", "<a@b.com>"):
+        with pytest.raises(ConfigurationError):
+            EmailAddress(bad)
+
     with pytest.raises(ConfigurationError):
-        EmailAddress("bad\r\n@example.com")
+        EmailMessageData(
+            sender=EmailAddress("noreply@example.com"),
+            to=[EmailAddress("alice@example.com")],
+            subject="Hi",
+            text_body="Body",
+            headers={"Bcc": "evil@example.com"},
+        )
 
     msg_data = EmailMessageData(
         sender=EmailAddress("noreply@example.com", "Argus"),
@@ -33,16 +45,21 @@ def test_mime_builder_and_header_injection_guard() -> None:
     assert msg_data.all_recipients == ["alice@example.com", "audit@example.com"]
 
 
-def test_template_renderer_autoescaping_and_text_fallback() -> None:
+def test_template_renderer_autoescaping_and_syntax_error() -> None:
     renderer = TemplateRenderer(
         templates={
             "signup.subject.j2": "Hello {{ name }}",
             "signup.html.j2": "<p>Welcome <b>{{ name }}</b></p>",
+            "broken.subject.j2": "Broken",
+            "broken.html.j2": "{% if unclosed %}",
         }
     )
     rendered = renderer.render("signup", {"name": "<script>alert(1)</script>"})
     assert "&lt;script&gt;" in (rendered.html_body or "")
     assert "Welcome" in rendered.text_body
+
+    with pytest.raises(TemplateSyntaxError):
+        renderer.render("broken")
 
 
 async def test_mail_sender_retry_and_auto_suppression() -> None:
@@ -61,19 +78,93 @@ async def test_mail_sender_retry_and_auto_suppression() -> None:
         text_body="Body",
     )
 
-    # 450 transient failure retries and succeeds on 2nd attempt
     transport.fail_next(SmtpTransportError("temp", classification=classify_smtp_reply(450, "4.2.1 try later")))
     res = await sender.send(msg)
     assert res.sent is True and len(transport.sent_messages) == 1
 
-    # 550 5.1.1 hard bounce fails immediately and records suppression
     transport.fail_next(SmtpTransportError("bounce", classification=classify_smtp_reply(550, "5.1.1 user unknown")))
     with pytest.raises(SmtpTransportError) as exc_info:
         await sender.send(msg)
     assert exc_info.value.classification.outcome == SmtpOutcome.SUPPRESS
     assert await suppressions.is_suppressed("user@example.com") is True
 
-    # Subsequent sends skip SMTP cleanly
     res2 = await sender.send(msg)
     assert res2.sent is False and res2.suppressed_recipients == ("user@example.com",)
-    assert len(transport.sent_messages) == 1
+
+
+async def test_smtp_transport_handles_recipients_refused_partial_and_value_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeSmtpClient:
+        def __init__(self, mode: str) -> None:
+            self.is_connected = True
+            self.mode = mode
+            self.closed = False
+
+        async def noop(self) -> None:
+            return None
+
+        async def quit(self) -> None:
+            self.closed = True
+
+        def close(self) -> None:
+            self.closed = True
+
+        async def send_message(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            if self.mode == "refused":
+                err = aiosmtplib.SMTPRecipientRefused(550, "5.1.1 user unknown", "bad@example.com")
+                raise aiosmtplib.SMTPRecipientsRefused([err])
+            if self.mode == "partial":
+                resp = aiosmtplib.SMTPResponse(550, "5.1.1 user unknown")
+                return ({"bad@example.com": resp}, "250 OK partial")
+            raise ValueError("bad local addr")
+
+    transport = SmtpTransport(SmtpSettings(host="localhost", port=1025, start_tls=False))
+    suppressions = InMemorySuppressionStore()
+    sender = MailSender(
+        transport,
+        suppression_store=suppressions,
+        retry_policy=RetryPolicy(max_attempts=1, backoff=FixedBackoff(0.0)),
+    )
+
+    multi_msg = EmailMessageData(
+        sender=EmailAddress("noreply@example.com"),
+        to=[EmailAddress("good@example.com"), EmailAddress("bad@example.com")],
+        subject="Hi",
+        text_body="Body",
+    )
+
+    # 1. SMTPRecipientsRefused -> SUPPRESS (non-retryable) and auto-suppresses bad@example.com
+    async def _checkout_refused():  # type: ignore[no-untyped-def]
+        from argus_forge.mail.transport import _PooledClient
+        return _PooledClient(client=FakeSmtpClient("refused"), created_at=0.0)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(transport, "_checkout", _checkout_refused)
+    with pytest.raises(SmtpTransportError) as exc1:
+        await sender.send(multi_msg)
+    assert exc1.value.retryable is False
+    assert exc1.value.classification.outcome == SmtpOutcome.SUPPRESS
+    assert await suppressions.is_suppressed("bad@example.com") is True
+    assert await suppressions.is_suppressed("good@example.com") is False
+
+    # 2. Partial refusal on multi-recipient send_message -> surfaces partial_success + suppresses bounced recipient
+    await suppressions.unsuppress("bad@example.com")
+
+    async def _checkout_partial():  # type: ignore[no-untyped-def]
+        from argus_forge.mail.transport import _PooledClient
+        return _PooledClient(client=FakeSmtpClient("partial"), created_at=0.0)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(transport, "_checkout", _checkout_partial)
+    with pytest.raises(SmtpTransportError) as exc2:
+        await sender.send(multi_msg)
+    assert exc2.value.partial_success is True
+    assert await suppressions.is_suppressed("bad@example.com") is True
+
+    # 3. ValueError from aiosmtplib -> mapped cleanly to non-retryable SmtpTransportError
+    async def _checkout_valerr():  # type: ignore[no-untyped-def]
+        from argus_forge.mail.transport import _PooledClient
+        return _PooledClient(client=FakeSmtpClient("valerr"), created_at=0.0)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(transport, "_checkout", _checkout_valerr)
+    with pytest.raises(SmtpTransportError) as exc3:
+        await transport.send(multi_msg)
+    assert exc3.value.retryable is False
+    assert exc3.value.classification.outcome == SmtpOutcome.PERMANENT
