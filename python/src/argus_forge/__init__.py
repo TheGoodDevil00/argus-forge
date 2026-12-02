@@ -35,7 +35,7 @@ from argus_forge.data.pipeline import PipelineBuilder
 from argus_forge.data.streaming import stream_batches, stream_rows
 from argus_forge.db.bulk import bulk_insert_chunks, bulk_upsert_chunks, copy_records_postgres
 from argus_forge.db.engine import DatabaseEngine, DatabaseSettings
-from argus_forge.db.idempotency import PostgresIdempotencyStore
+from argus_forge.db.idempotency import PostgresIdempotencyStore, execute_idempotent_tx
 from argus_forge.db.outbox import OutboxEvent, OutboxRelay, OutboxStatus, OutboxWriter
 from argus_forge.db.pagination import (
     CursorDirection,
@@ -154,6 +154,7 @@ __all__ = [
     "copy_records_postgres",
     "decode_cursor",
     "encode_cursor",
+    "execute_idempotent_tx",
     "get_current_context",
     "get_logger",
     "group_by_partition",
