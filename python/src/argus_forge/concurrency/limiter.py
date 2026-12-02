@@ -53,6 +53,10 @@ class ConcurrencyLimiter:
     @property
     def max_concurrency(self) -> int:
         return self._max_concurrency
+
+    @property
+    def wait_timeout_seconds(self) -> float | None:
+        return self._wait_timeout_seconds
         
     @property
     def in_flight(self) -> int:
@@ -78,7 +82,7 @@ class ConcurrencyLimiter:
 
         #shed load right away instead of racing asyncio.timeout(0.0) when 0 wait budget remains
         if effective_wait is not None and effective_wait <= 0:
-            self._metrics.increment("limited_rejected_total", tags={"limiter": self._name})
+            self._metrics.increment("limiter_rejected_total", tags={"limiter": self._name})
             raise BackpressureError(
                 f"Concurrency limit reached for {self._name!r}",
                 details={"limiter": self._name, "max_concurrency": self._max_concurrency},
@@ -104,7 +108,7 @@ class ConcurrencyLimiter:
                 )
         except TimeoutError as exc:
             if timer.expired():
-                self._metrics.increment("limited_rejected_total", tags={"limiter": self._name})
+                self._metrics.increment("limiter_rejected_total", tags={"limiter": self._name})
                 if ctx is not None and ctx.is_expired(clock=self._clock):
                     raise OperationTimeoutError(
                         "Operation deadline expired while waiting for concurrency slot",
@@ -175,10 +179,16 @@ class BulkheadRegistry:
         existing = self._limiters.get(name)
         if existing is not None:
             #fails fast if 2 modules declare different limits for the same dep name
-            if existing.max_concurrency != max_concurrency:
+            if existing.max_concurrency != max_concurrency or existing.wait_timeout_seconds != wait_timeout_seconds:
                 raise ConfigurationError(
-                    f"Bulkhead {name!r} already registered with max_concurrency {existing.max_concurrency}",
-                    details={"name": name, "requested": max_concurrency, "existing": existing.max_concurrency},
+                    f"Bulkhead {name!r} already registered with different settings",
+                    details={
+                        "name": name,
+                        "requested_max_concurrency": max_concurrency,
+                        "existing_max_concurrency": existing.max_concurrency,
+                        "requested_wait_timeout_seconds": wait_timeout_seconds,
+                        "existing_wait_timeout_seconds": existing.wait_timeout_seconds,
+                    },
                 )
             return existing
         limiter = ConcurrencyLimiter(
