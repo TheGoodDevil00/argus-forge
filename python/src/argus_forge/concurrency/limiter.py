@@ -1,18 +1,20 @@
 from __future__ import annotations
+
 import asyncio
-from collections.abc import Awaitable, Callable, AsyncIterator
-from contextlib import asynccontextmanager
 import math
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any, TypeVar
+
 from argus_forge.core.clock import DEFAULT_CLOCK, Clock
-from argus_forge.core.errors import(
+from argus_forge.core.context import OperationContext, get_current_context
+from argus_forge.core.errors import (
     BackpressureError,
     ConfigurationError,
     OperationCanceledError,
     OperationTimeoutError,
 )
 from argus_forge.core.metrics import NOOP_METRICS, Metrics
-from argus_forge.core.context import OperationContext, get_current_context
 
 T=TypeVar("T")
 
@@ -104,7 +106,10 @@ class ConcurrencyLimiter:
             if cancel_task is not None and cancel_task.done():
                 raise OperationCanceledError(
                     "Operation canceled while waiting for concurrency slot",
-                    details={"limiter": self._name, "correlation_id": ctx.correlation_id},
+                    details={
+                        "limiter": self._name,
+                        "correlation_id": ctx.correlation_id if ctx is not None else None,
+                    },
                 )
         except TimeoutError as exc:
             if timer.expired():
