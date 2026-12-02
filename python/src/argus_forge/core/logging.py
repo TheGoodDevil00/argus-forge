@@ -2,14 +2,30 @@ from __future__ import annotations
 
 import json
 import logging
+import queue
 import sys
+from logging.handlers import QueueHandler, QueueListener
 from typing import Any, TextIO
 
 from .clock import DEFAULT_CLOCK, Clock
 from .context import get_current_context
 from .errors import ArgusError
 
-_RESERVED_RECORD_ATTRS: frozenset[str] = frozenset(logging.LogRecord("",0,"",0,"",(), None).__dict__.keys()) | {"message","asctime"}
+_RESERVED_RECORD_ATTRS: frozenset[str] = (
+    frozenset(logging.LogRecord("", 0, "", 0, "", (), None).__dict__.keys())
+    | {"message", "asctime", "correlation_id"}
+)
+
+
+class CorrelationFilter(logging.Filter):
+    # Captures correlation_id on the emitting coroutine's thread BEFORE QueueHandler offloads I/O.
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not hasattr(record, "correlation_id"):
+            ctx = get_current_context()
+            if ctx is not None:
+                record.correlation_id = ctx.correlation_id
+        return True
+
 
 class JsonFormatter(logging.Formatter):
     def __init__(
@@ -34,10 +50,14 @@ class JsonFormatter(logging.Formatter):
             "environment": self._environment,
             "message": record.getMessage(),
         }
-        #attach correlation_id only when an OperationContext is active so startup and shutdown logs remain clean
-        ctx = get_current_context()
-        if ctx is not None:
-            payload["correlation_id"] = ctx.correlation_id
+        # Read correlation_id captured by CorrelationFilter first, falling back to active ContextVar.
+        correlation_id = getattr(record, "correlation_id", None)
+        if correlation_id is None:
+            ctx = get_current_context()
+            if ctx is not None:
+                correlation_id = ctx.correlation_id
+        if correlation_id is not None:
+            payload["correlation_id"] = correlation_id
         #extract caller extra={...} keys while ignoreing private LogRecord internals
         extra_fields = {
             key: value
@@ -58,7 +78,8 @@ class JsonFormatter(logging.Formatter):
             payload["error"] = error_payload
 
         #compact seperators cut the log payload size, default=str ensures unserialisable object never crashes logging
-        return json.dumps(payload, default=str, separators=(",",":"))
+        return json.dumps(payload, default=str, separators=(",", ":"))
+
 
 def configure_logging(
     *,
@@ -71,8 +92,9 @@ def configure_logging(
 ) -> logging.Logger:
     logger = logging.getLogger(logger_name)
     logger.setLevel(level.upper())
-    #clear existing handlers so repeated config calls never dupe every log line
+    #clear existing handlers/filters so repeated config calls never dupe every log line
     logger.handlers.clear()
+    logger.filters.clear()
     handler = logging.StreamHandler(sys.stdout if stream is None else stream)
     handler.setFormatter(
         JsonFormatter(
@@ -81,18 +103,52 @@ def configure_logging(
             clock=clock,
         )
     )
+    logger.addFilter(CorrelationFilter())
     logger.addHandler(handler)
     #prevent double logging into root logger when application also configures root handlers.
     logger.propagate = False
     return logger
+
+
+def configure_async_logging(
+    *,
+    level: str = "INFO",
+    service_name: str = "argus-forge",
+    environment: str = "development",
+    stream: TextIO | None = None,
+    clock: Clock = DEFAULT_CLOCK,
+    logger_name: str = "argus_forge",
+    max_queue_size: int = 10_000,
+) -> tuple[logging.Logger, QueueListener]:
+    # Offloads blocking stdout/file writes to a dedicated background thread without losing correlation_id.
+    logger = logging.getLogger(logger_name)
+    logger.setLevel(level.upper())
+    logger.handlers.clear()
+    logger.filters.clear()
+
+    log_queue: queue.Queue[logging.LogRecord] = queue.Queue(maxsize=max_queue_size)
+    stream_handler = logging.StreamHandler(sys.stdout if stream is None else stream)
+    stream_handler.setFormatter(
+        JsonFormatter(service_name=service_name, environment=environment, clock=clock)
+    )
+    listener = QueueListener(log_queue, stream_handler, respect_handler_level=True)
+    logger.addFilter(CorrelationFilter())
+    logger.addHandler(QueueHandler(log_queue))
+    logger.propagate = False
+    listener.start()
+    return logger, listener
+
 
 def get_logger(name: str) -> logging.Logger:
     if name == "argus_forge" or name.startswith("argus_forge."):
         return logging.getLogger(name)
     return logging.getLogger(f"argus_forge.{name}")
 
+
 __all__ = [
+    "CorrelationFilter",
     "JsonFormatter",
+    "configure_async_logging",
     "configure_logging",
     "get_logger",
 ]
