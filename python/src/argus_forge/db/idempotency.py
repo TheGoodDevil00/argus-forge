@@ -64,7 +64,17 @@ class PgAcquireOutcome:
 
 
 def _canonical_request_hash(payload: Any) -> str:
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    # Mirror concurrency/idempotency.compute_request_hash without breaking db/import-linter boundaries.
+    try:
+        canonical = json.dumps(
+            payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError("Idempotency request_payload must be canonical JSON serializable") from exc
     return hashlib.sha256(canonical).hexdigest()
 
 

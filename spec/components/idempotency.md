@@ -4,8 +4,14 @@
 Prevent duplicate side effects across retries while catching key reuse with mismatched payloads (`IdempotencyConflictError`).
 
 ## Request Hash
-- Canonicalize the request payload as compact UTF-8 JSON with sorted object keys (`separators=(",", ":")`, `sort_keys=True`).
-- Compute lowercase hex `SHA-256` over those UTF-8 bytes (`64`-char hex string). Implementations across languages MUST produce identical digests for the conformance vectors in `spec/conformance/idempotency.vectors.json`.
+Canonicalize the request payload before hashing:
+- Accepted values: strictly JSON-native primitives (`object`, `array`, `string`, finite `number`, `boolean`, `null`). Reject non-JSON types (e.g., arbitrary objects) and `NaN`/`Infinity` with `ConfigurationError` — do NOT use implicit string coercion (`default=str`).
+- Recursive object key sorting in ascending lexicographic UTF-8 order.
+- Compact encoding (`separators=(",", ":")` — no whitespace after commas or colons).
+- **Raw UTF-8 without HTML or ASCII escaping:**
+  - Python: `json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")`.
+  - Go: `encoding/json.NewEncoder(&buf)` with `enc.SetEscapeHTML(false)` (leaving `<`, `>`, `&` unescaped!) and canonical key-sorted map serialization.
+- Compute lowercase hex `SHA-256` (`64`-char hex string) over those UTF-8 bytes. Implementations MUST pass every vector in `spec/conformance/idempotency.vectors.json`.
 
 ## Postgres Storage & Acquire Semantics
 Canonical DDL: [`spec/schema/001_idempotency_keys.sql`](../schema/001_idempotency_keys.sql).

@@ -86,8 +86,17 @@ class IdempotencyStore(Protocol):
 
 
 def compute_request_hash(payload: Any) -> str:
-    # Sort keys and use compact separators so semantically identical dicts hash identically regardless of order.
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    # Sort keys recursively with strict JSON primitives and unescaped UTF-8 so hashes match Go/Rust byte-for-byte.
+    try:
+        canonical = json.dumps(
+            payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError("Idempotency request_payload must be canonical JSON serializable") from exc
     return hashlib.sha256(canonical).hexdigest()
 
 

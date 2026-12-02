@@ -21,6 +21,21 @@
       "name": "nested_objects_and_array_of_maps",
       "payload": {"nested": {"z": 9, "a": {"y": "hello", "x": 0}}, "items": [{"id": 1, "ok": true}]},
       "expected_sha256": "253a2e2181596a3876e1a526a04cd0d28ff311592cb696ed2f7311d1c4cc1a77"
+    },
+    {
+      "name": "html_characters_unescaped",
+      "payload": {"expr": "<script>&\"x\"</script>", "q": "a<b&c>d"},
+      "expected_sha256": "955e19fa7f0e203b00faeb595f46e679720533e95e81cdcd4630189396c04675"
+    },
+    {
+      "name": "utf8_unicode_unescaped",
+      "payload": {"city": "São Paulo", "note": "café 🚀"},
+      "expected_sha256": "b0d869320d08e608f5870bd824a2e050241c013c548ed22db76e74b9c43709be"
+    },
+    {
+      "name": "numbers_zero_and_empty_containers",
+      "payload": {"zero": 0, "neg": -42, "dec": 12.5, "empty_map": {}, "empty_list": []},
+      "expected_sha256": "78132375cd7d67afce98f97bd5e124a1b77860b652d9f07e81b9d70df96903de"
     }
   ]
 }
