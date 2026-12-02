@@ -91,10 +91,11 @@ class CircuitOpenError(TransientError):
         details: Mapping[str, Any] | None = None,
     ) -> None:
         #expose retry_after_seconds and details to the caller
-        self.retry_after_seconds = retry_after_seconds
+        clamped_retry_after = max(0.0, retry_after_seconds) if retry_after_seconds is not None else None
+        self.retry_after_seconds = clamped_retry_after
         merged = dict(details) if details else {}
-        if retry_after_seconds is not None:
-            merged.setdefault("retry_after_seconds", retry_after_seconds)
+        if clamped_retry_after is not None:
+            merged.setdefault("retry_after_seconds", clamped_retry_after)
         super().__init__(message, details=merged)
 
 #this function to be raised by retry.py after all attempts have failed
@@ -116,16 +117,36 @@ class RetryExhaustedError(PermanentError):
         merged.setdefault("attempts", attempts)
         super().__init__(message, details=merged)
 
+# Raised on optimistic lock version mismatch, serialization failure (40001), or deadlock (40P01).
+class ConflictError(TransientError):
+    default_code = ErrorCode.CONFLICT
+
+# Raised when a requested row or record does not exist; retrying will not materialize missing data.
+class NotFoundError(PermanentError):
+    default_code = ErrorCode.NOT_FOUND
+
+# Raised when an idempotency key is reused with a different request payload hash.
+class IdempotencyConflictError(PermanentError):
+    default_code = ErrorCode.IDEMPOTENCY_CONFLICT
+
+# Raised when an external dependency (Postgres, SMTP, HTTP) fails at our integration boundary.
+class ExternalDependencyError(TransientError):
+    default_code = ErrorCode.EXTERNAL_DEPENDENCY
+
 #explicit public API list to prevent accidental re exports
 __all__ = [
     "ArgusError",
     "BackpressureError",
     "CircuitOpenError",
-    "RetryExhaustedError",
     "ConfigurationError",
-    "TransientError",
-    "PermanentError",
+    "ConflictError",
     "ErrorCode",
-    "OperationTimeoutError",
+    "ExternalDependencyError",
+    "IdempotencyConflictError",
+    "NotFoundError",
     "OperationCanceledError",
+    "OperationTimeoutError",
+    "PermanentError",
+    "RetryExhaustedError",
+    "TransientError",
 ]
