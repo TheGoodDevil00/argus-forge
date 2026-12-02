@@ -24,6 +24,7 @@ See [`python/examples/05_http_asgi_adapter.py`](python/examples/05_http_asgi_ada
 - Map `ErrorCode` (`core/errors.py`) cleanly:
   - `RATE_LIMIT` / `BACKPRESSURE` -> `429`
   - `CONFLICT` / `IDEMPOTENCY_CONFLICT` -> `409`
+  - `CANCELED` -> `499`
   - `TIMEOUT` -> `504`, `CIRCUIT_OPEN` / `RETRY_EXHAUSTED` -> `503`, `EXTERNAL_DEPENDENCY` -> `502`
   - `NOT_FOUND` -> `404`, `CONFIGURATION` / `UNKNOWN` -> `500`
 
@@ -36,9 +37,9 @@ See [`python/examples/05_http_asgi_adapter.py`](python/examples/05_http_asgi_ada
 
 ## 4. Rewriting in Another Language (Go, Rust, TypeScript)
 
-1. Read [`spec/components/`](spec/components/) for invariants and state machines.
+1. Read [`spec/components/`](spec/components/) (including [`errors-and-telemetry.md`](spec/components/errors-and-telemetry.md)) for invariants, error/telemetry contracts, and state machines.
 2. Provision stateful tables from canonical DDL in [`spec/schema/`](spec/schema/).
-3. Implement pure logic (`backoff`, `circuit-breaker`, `rate-limiter`, `keyset-pagination`, `smtp-classify`, `idempotency` hashing) and verify 100% parity against [`spec/conformance/*.vectors.json`](spec/conformance/).
+3. Implement pure logic (`backoff`, `circuit-breaker`, `rate-limiter`, `keyset-pagination`, `smtp-classify`, `idempotency` hashing, `errors`) and verify 100% parity against [`spec/conformance/*.vectors.json`](spec/conformance/).
 4. Verify DB/SMTP behavior against [`deploy/docker-compose.yml`](deploy/docker-compose.yml).
 
 ## 5. Mandatory Verification Gates
@@ -46,3 +47,9 @@ See [`python/examples/05_http_asgi_adapter.py`](python/examples/05_http_asgi_ada
 - Static + unit + conformance + stress (Python): `make lint typecheck arch test stress`
 - Direct Postgres + Mailpit integration: `make stack-up && ARGUS_RUN_INTEGRATION=1 make integration`
 - PgBouncer transaction-mode verification: run with `ARGUS_TEST_PGBOUNCER=1` against port `6432`.
+
+## 6. Mandatory Post-Rewrite Benchmark Gate
+
+After adapting Argus Forge to a Python web framework or rewriting it in another language, benchmark against the Python baseline in [`README.md`](README.md) and [`benchmarks/`](benchmarks/README.md) under matching container/CPU limits and Postgres/PgBouncer topology:
+- Run the component equivalents (`WorkerPool`, bulk/`COPY`, keyset vs. offset pagination, pooled SMTP) and an end-to-end idempotent write + outbox workload.
+- Report `req/s`, `p50`, `p99`, and error rate alongside the **delta (% speedup/regression)** vs. the Python baseline; treat unexpected regressions or error spikes as failed verification.
