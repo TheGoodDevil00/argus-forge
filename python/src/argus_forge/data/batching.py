@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterable, AsyncIterator
 import math
+from collections.abc import AsyncIterable, AsyncIterator
 from typing import TypeVar
 
 from argus_forge.core.clock import DEFAULT_CLOCK, Clock
@@ -45,10 +45,13 @@ async def windowed_batch_async(
     batch_deadline: float | None = None
     next_task: asyncio.Task[T] | None = None
 
+    async def _pull_next() -> T:
+        return await anext(iterator)
+
     try:
         while True:
             if next_task is None:
-                next_task = asyncio.create_task(anext(iterator))
+                next_task = asyncio.create_task(_pull_next())
 
             if batch_deadline is None:
                 # No partial batch buffered yet: wait without timer so idle streams don't spin.
