@@ -1,10 +1,12 @@
 from __future__ import annotations
-from dataclasses import dataclass, field
+
 import math
 import random
+from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from argus_forge.core.errors import ConfigurationError
+
 
 def _validate_positive_finite(value: float, name: str) -> None:
     if not math.isfinite(value) or value <= 0:
