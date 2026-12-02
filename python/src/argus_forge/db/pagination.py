@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import base64
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-import json
 from typing import Any, Generic, TypeVar
 
 from sqlalchemy import Select, tuple_
@@ -73,6 +73,8 @@ def decode_cursor(cursor: str) -> DecodedCursor:
     direction_raw = payload.get("direction")
     if not isinstance(values, list) or not values:
         raise ConfigurationError("Pagination cursor values must be a non-empty list")
+    if not isinstance(direction_raw, str):
+        raise ConfigurationError("Invalid pagination cursor direction")
     try:
         direction = CursorDirection(direction_raw)
     except ValueError as exc:
