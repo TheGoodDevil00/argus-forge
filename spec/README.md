@@ -1,13 +1,14 @@
 # Argus Forge Specifications & Conformance Vectors
 
-This directory is the language-neutral source of truth for pure-logic components in Argus Forge.
+This directory is the language-neutral source of truth for Argus Forge across implementations.
 
 ## Layout
 
-- `components/` — Behavioural specifications describing state machines, formulas, invariants, and edge cases.
+- `components/` — Behavioural specifications describing state machines, formulas, invariants, and Postgres protocols.
 - `conformance/` — Language-neutral `*.vectors.json` test suites consumed by each language implementation (`python/src/argus_forge/testing/conformance.py`).
+- `schema/` — Canonical PostgreSQL DDL (`*.sql`) for stateful tables (`argus_idempotency_keys`, `argus_outbox_events`, `argus_data_checkpoints`, `argus_mail_suppressions`).
 
 ## What belongs here vs. integration tests
 
-- **Pure deterministic logic** belongs here: backoff math, circuit breaker transitions, token-bucket refill/throttling, keyset cursor encoding, and SMTP reply classification.
-- **I/O and concurrency timing** (Postgres `SKIP LOCKED`, `COPY`, deadlocks, live SMTP sockets, task cancellation races) belong in `python/tests/integration/` and `python/tests/stress/`.
+- **Pure deterministic logic** belongs in `conformance/*.vectors.json`: backoff math, circuit breaker transitions, token-bucket refill/throttling, keyset cursor encoding, canonical idempotency hashing, and SMTP reply classification.
+- **I/O and concurrency timing** (Postgres `SKIP LOCKED`, `COPY`, deadlocks, MVCC races, live SMTP sockets, task cancellation) belong in integration/stress tests against `deploy/docker-compose.yml`.

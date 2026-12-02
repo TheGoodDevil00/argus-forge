@@ -1,0 +1,26 @@
+{
+  "spec_version": "1.0",
+  "hash_algorithm": "sha256",
+  "cases": [
+    {
+      "name": "sorted_keys_equivalent",
+      "payload": {"b": 2, "a": 1},
+      "expected_sha256": "43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777"
+    },
+    {
+      "name": "already_sorted_keys",
+      "payload": {"a": 1, "b": 2},
+      "expected_sha256": "43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777"
+    },
+    {
+      "name": "primitives_and_array",
+      "payload": {"sku": "pro", "qty": 2, "flags": [true, false, null]},
+      "expected_sha256": "24c54f326faf8228d9ef59058c97bef702afed84f2c099d4747160134aced79e"
+    },
+    {
+      "name": "nested_objects_and_array_of_maps",
+      "payload": {"nested": {"z": 9, "a": {"y": "hello", "x": 0}}, "items": [{"id": 1, "ok": true}]},
+      "expected_sha256": "253a2e2181596a3876e1a526a04cd0d28ff311592cb696ed2f7311d1c4cc1a77"
+    }
+  ]
+}

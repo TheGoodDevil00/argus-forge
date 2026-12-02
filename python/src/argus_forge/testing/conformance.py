@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from argus_forge.concurrency.idempotency import compute_request_hash
 from argus_forge.concurrency.rate_limiter import TokenBucketRateLimiter
 from argus_forge.core.errors import CircuitOpenError, ConfigurationError, PermanentError, TransientError
 from argus_forge.db.pagination import CursorDirection, decode_cursor, encode_cursor
@@ -167,10 +168,18 @@ def verify_smtp_classify_vectors(*, conformance_dir: Path | None = None) -> None
         assert str(result.outcome) == case["expected"], (case, result)
 
 
+def verify_idempotency_vectors(*, conformance_dir: Path | None = None) -> None:
+    data = load_vectors("idempotency.vectors.json", conformance_dir=conformance_dir)
+    for case in data["cases"]:
+        digest = compute_request_hash(case["payload"])
+        assert digest == case["expected_sha256"], (case["name"], digest)
+
+
 __all__ = [
     "default_conformance_dir",
     "load_vectors",
     "verify_circuit_breaker_vectors",
+    "verify_idempotency_vectors",
     "verify_keyset_pagination_vectors",
     "verify_rate_limiter_vectors",
     "verify_retry_backoff_vectors",
