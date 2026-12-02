@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "vectors": [
+    {
+      "name": "fixed_backoff_constant",
+      "strategy": "fixed",
+      "config": { "delay_seconds": 0.25 },
+      "cases": [
+        { "attempt": 1, "expected": 0.25 },
+        { "attempt": 3, "expected": 0.25 },
+        { "attempt": 10, "expected": 0.25 }
+      ]
+    },
+    {
+      "name": "exponential_deterministic_capped",
+      "strategy": "exponential",
+      "config": { "base_seconds": 0.1, "max_seconds": 1.0, "multiplier": 2.0, "jitter": false },
+      "cases": [
+        { "attempt": 1, "expected": 0.1 },
+        { "attempt": 2, "expected": 0.2 },
+        { "attempt": 3, "expected": 0.4 },
+        { "attempt": 4, "expected": 0.8 },
+        { "attempt": 5, "expected": 1.0 },
+        { "attempt": 1000, "expected": 1.0 }
+      ]
+    },
+    {
+      "name": "exponential_full_jitter_bounds",
+      "strategy": "exponential",
+      "config": { "base_seconds": 0.5, "max_seconds": 3.0, "multiplier": 2.0, "jitter": true, "seed": 42 },
+      "cases": [
+        { "attempt": 1, "min": 0.0, "max": 0.5 },
+        { "attempt": 2, "min": 0.0, "max": 1.0 },
+        { "attempt": 3, "min": 0.0, "max": 2.0 },
+        { "attempt": 4, "min": 0.0, "max": 3.0 }
+      ]
+    }
+  ]
+}
