@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from argus_forge.core.clock import DEFAULT_CLOCK, Clock
 from argus_forge.core.errors import ConfigurationError
+from argus_forge.db.session import session_scope
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +78,7 @@ class PostgresCheckpointStore:
     async def load(self, job_name: str) -> Checkpoint | None:
         if not job_name:
             raise ConfigurationError("job_name must be non-empty")
-        async with self._session_factory() as session:
+        async with session_scope(self._session_factory, read_only=True) as session:
             row = (
                 await session.execute(
                     select(checkpoints_table).where(checkpoints_table.c.job_name == job_name)
@@ -96,27 +97,25 @@ class PostgresCheckpointStore:
             raise ConfigurationError("job_name must be non-empty")
         now = self._clock.utc_now()
         encoded = json.dumps(cursor, separators=(",", ":"), default=str)
-        async with self._session_factory() as session:
-            async with session.begin():
-                stmt = (
-                    pg_insert(checkpoints_table)
-                    .values(job_name=job_name, cursor_json=encoded, updated_at=now)
-                    .on_conflict_do_update(
-                        index_elements=[checkpoints_table.c.job_name],
-                        set_={"cursor_json": encoded, "updated_at": now},
-                    )
+        async with session_scope(self._session_factory) as session:
+            stmt = (
+                pg_insert(checkpoints_table)
+                .values(job_name=job_name, cursor_json=encoded, updated_at=now)
+                .on_conflict_do_update(
+                    index_elements=[checkpoints_table.c.job_name],
+                    set_={"cursor_json": encoded, "updated_at": now},
                 )
-                await session.execute(stmt)
+            )
+            await session.execute(stmt)
         return Checkpoint(job_name=job_name, cursor=cursor, updated_at=now)
 
     async def clear(self, job_name: str) -> None:
         if not job_name:
             raise ConfigurationError("job_name must be non-empty")
-        async with self._session_factory() as session:
-            async with session.begin():
-                await session.execute(
-                    delete(checkpoints_table).where(checkpoints_table.c.job_name == job_name)
-                )
+        async with session_scope(self._session_factory) as session:
+            await session.execute(
+                delete(checkpoints_table).where(checkpoints_table.c.job_name == job_name)
+            )
 
 
 __all__ = [
