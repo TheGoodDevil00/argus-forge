@@ -1,4 +1,4 @@
-# Programmatic Alembic runner guarded by a Postgres advisory lock for safe concurrent startup.
+# Programmatic Alembic runner executing via async connection.run_sync (no sync driver required).
 from __future__ import annotations
 
 import asyncio
@@ -6,23 +6,25 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy import Connection, text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from argus_forge.core.errors import ConfigurationError
 from argus_forge.core.settings import SecretStr
-from argus_forge.db.locking import advisory_session_lock
-from argus_forge.db.session import session_scope
+from argus_forge.db.locking import advisory_lock_id
 
 
-def _run_alembic_upgrade(alembic_ini: Path, *, sync_dsn: str, revision: str) -> None:
+def _run_alembic_with_connection(
+    connection: Connection,
+    *,
+    alembic_ini: Path,
+    revision: str,
+) -> None:
     cfg = Config(str(alembic_ini))
-    cfg.set_main_option("sqlalchemy.url", sync_dsn)
+    # Pass active Connection directly so env.py can run without a separate psycopg/psycopg2 sync driver
+    # and without configparser interpolation crashing on URL-encoded '%' characters in passwords.
+    cfg.attributes["connection"] = connection
     command.upgrade(cfg, revision)
-
-
-def _to_sync_dsn(dsn: str) -> str:
-    # Alembic's default env.py runs synchronously unless configured for async; normalize driver suffix cleanly.
-    return dsn.replace("postgresql+asyncpg://", "postgresql://")
 
 
 async def run_migrations(
@@ -41,25 +43,17 @@ async def run_migrations(
         raise ConfigurationError("Migration DSN must be non-empty")
 
     engine = create_async_engine(raw_dsn)
-    session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
     try:
-        async with session_scope(session_factory) as session:
+        async with engine.begin() as conn:
             if raw_dsn.startswith("postgresql"):
-                # Serialize concurrent container startups so only one pod executes DDL migrations at a time.
-                async with advisory_session_lock(session, lock_key):
-                    await asyncio.to_thread(
-                        _run_alembic_upgrade,
-                        ini_path,
-                        sync_dsn=_to_sync_dsn(raw_dsn),
-                        revision=target_revision,
-                    )
-            else:
-                await asyncio.to_thread(
-                    _run_alembic_upgrade,
-                    ini_path,
-                    sync_dsn=_to_sync_dsn(raw_dsn),
-                    revision=target_revision,
-                )
+                # Transaction-scoped advisory lock works safely behind both direct Postgres and PgBouncer.
+                lock_id = advisory_lock_id(lock_key)
+                await conn.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": lock_id})
+            await conn.run_sync(
+                _run_alembic_with_connection,
+                alembic_ini=ini_path,
+                revision=target_revision,
+            )
     finally:
         await engine.dispose()
 
