@@ -1,13 +1,17 @@
 from __future__ import annotations
+
 import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+
 #to freeze health details so shared metadata 
 #cant be mutatated concurrently across observers
-from types import MappingProxyType 
-from typing import Any, Protocol, runtime_checkable 
+from types import MappingProxyType
+from typing import Any, Protocol, runtime_checkable
+
 from .errors import ConfigurationError
+
 
 class HealthStatus(StrEnum):
     #component is operating normally and ready to serve requests
