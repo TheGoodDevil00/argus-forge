@@ -1,8 +1,10 @@
 from __future__ import annotations
-from collections.abc import Mapping
-from dataclasses import dataclass
+
 import math
 import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+
 from .errors import ConfigurationError
 
 _TRUE_VALUES = frozenset({"1","true","yes","on"})
