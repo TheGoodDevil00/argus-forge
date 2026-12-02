@@ -34,6 +34,17 @@
         { "attempt": 3, "min": 0.0, "max": 2.0 },
         { "attempt": 4, "min": 0.0, "max": 3.0 }
       ]
+    },
+    {
+      "name": "decorrelated_jitter_bounds",
+      "strategy": "decorrelated_jitter",
+      "config": { "base_seconds": 0.2, "max_seconds": 2.0, "seed": 17 },
+      "cases": [
+        { "attempt": 1, "min": 0.2, "max": 0.6 },
+        { "attempt": 2, "min": 0.2, "max": 1.8 },
+        { "attempt": 3, "min": 0.2, "max": 2.0 },
+        { "attempt": 4, "min": 0.2, "max": 2.0 }
+      ]
     }
   ]
 }
