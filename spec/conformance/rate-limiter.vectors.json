@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "config": {
+    "rate_per_second": 10.0,
+    "capacity": 2.0
+  },
+  "steps": [
+    { "at": 100.0, "key": "provider-a", "tokens": 1.0, "expected_allowed": true, "expected_remaining": 1.0, "expected_retry_after": 0.0 },
+    { "at": 100.0, "key": "provider-a", "tokens": 1.0, "expected_allowed": true, "expected_remaining": 0.0, "expected_retry_after": 0.0 },
+    { "at": 100.0, "key": "provider-a", "tokens": 1.0, "expected_allowed": false, "expected_remaining": 0.0, "expected_retry_after": 0.1 },
+    { "at": 100.0, "key": "provider-b", "tokens": 1.0, "expected_allowed": true, "expected_remaining": 1.0, "expected_retry_after": 0.0 },
+    { "at": 100.05, "key": "provider-a", "tokens": 1.0, "expected_allowed": false, "expected_remaining": 0.5, "expected_retry_after": 0.05 },
+    { "at": 100.1, "key": "provider-a", "tokens": 1.0, "expected_allowed": true, "expected_remaining": 0.0, "expected_retry_after": 0.0 }
+  ]
+}
