@@ -6,6 +6,7 @@
     { "code": 452, "enhanced": "4.3.1", "message": "452 4.3.1 Insufficient system storage", "expected": "RETRY" },
     { "code": 550, "enhanced": "5.1.1", "message": "550 5.1.1 The email account does not exist", "expected": "SUPPRESS" },
     { "code": 550, "enhanced": null, "message": "550 Requested action not taken: user unknown", "expected": "SUPPRESS" },
+    { "code": 550, "enhanced": null, "message": "550 recipient requested unsubscribe", "expected": "SUPPRESS" },
     { "code": 551, "enhanced": "5.1.2", "message": "551 5.1.2 Bad destination system address", "expected": "SUPPRESS" },
     { "code": 535, "enhanced": "5.7.8", "message": "535 5.7.8 Authentication credentials invalid", "expected": "PERMANENT" },
     { "code": 552, "enhanced": "5.3.4", "message": "552 5.3.4 Message size exceeds fixed maximum message size", "expected": "PERMANENT" },
