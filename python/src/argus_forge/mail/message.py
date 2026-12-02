@@ -8,12 +8,14 @@ from email.utils import formataddr
 
 from argus_forge.core.errors import ConfigurationError
 
+_RESERVED_HEADERS = frozenset({"from", "to", "cc", "bcc", "reply-to", "subject"})
+
 
 def _reject_crlf(value: str, *, field_name: str) -> str:
-    # CR/LF characters inside SMTP headers or addresses allow attackers to inject arbitrary Bcc/Subject headers.
-    if "\r" in value or "\n" in value:
+    # CR/LF or NUL inside SMTP headers/addresses lets attackers inject arbitrary headers or break aiosmtplib.
+    if "\r" in value or "\n" in value or "\x00" in value:
         raise ConfigurationError(
-            f"Header injection characters (CR/LF) are forbidden in {field_name}",
+            f"Control characters (CR/LF/NUL) are forbidden in {field_name}",
             details={"field": field_name},
         )
     return value
@@ -25,9 +27,19 @@ class EmailAddress:
     display_name: str | None = None
 
     def __post_init__(self) -> None:
-        if not self.address or "@" not in self.address:
-            raise ConfigurationError("Invalid email address", details={"address": self.address})
         _reject_crlf(self.address, field_name="address")
+        # Reject whitespace, angle brackets, or other ASCII control characters that cause aiosmtplib ValueError.
+        if (
+            not self.address
+            or "@" not in self.address
+            or "<" in self.address
+            or ">" in self.address
+            or any(ch.isspace() or ord(ch) < 32 for ch in self.address)
+        ):
+            raise ConfigurationError("Invalid email address", details={"address": self.address})
+        local, domain = self.address.rsplit("@", 1)
+        if not local or not domain:
+            raise ConfigurationError("Invalid email address", details={"address": self.address})
         if self.display_name is not None:
             _reject_crlf(self.display_name, field_name="display_name")
 
@@ -70,9 +82,23 @@ class EmailMessageData:
         _reject_crlf(self.subject, field_name="subject")
         if self.text_body is None and self.html_body is None:
             raise ConfigurationError("Email must provide at least one of text_body or html_body")
+
+        seen_headers: set[str] = set()
         for header_name, header_value in self.headers.items():
             _reject_crlf(header_name, field_name="header_name")
             _reject_crlf(header_value, field_name="header_value")
+            lowered = header_name.strip().lower()
+            if not lowered or lowered in _RESERVED_HEADERS:
+                raise ConfigurationError(
+                    f"Header {header_name!r} is reserved and must be set via message fields",
+                    details={"header": header_name},
+                )
+            if lowered in seen_headers:
+                raise ConfigurationError(
+                    f"Duplicate header {header_name!r} is not allowed",
+                    details={"header": header_name},
+                )
+            seen_headers.add(lowered)
 
     @property
     def all_recipients(self) -> list[str]:
