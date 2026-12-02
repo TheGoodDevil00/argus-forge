@@ -36,9 +36,12 @@ class DatabaseSettings:
     lock_timeout_ms: int = 5_000
     echo: bool = False
     application_name: str = "argus-forge"
-    # Enable when routing through PgBouncer in POOL_MODE=transaction: disables prepared caches and client pooling.
+    # Enable when routing through PgBouncer in POOL_MODE=transaction: disables prepared caches by default and defaults pooling to NullPool.
     pgbouncer_transaction_mode: bool = False
-    use_null_pool: bool = False
+    # None auto-selects NullPool in PgBouncer transaction mode; set False to keep a warm client pool to PgBouncer.
+    use_null_pool: bool | None = None
+    # Keep False unless PgBouncer >= 1.21 is configured with MAX_PREPARED_STATEMENTS > 0.
+    pgbouncer_prepared_statements: bool = False
     statement_cache_size: int = 100
     prepared_statement_cache_size: int = 100
 
@@ -79,7 +82,8 @@ class DatabaseSettings:
             echo=reader.get_bool("ECHO", False),
             application_name=reader.get_str("APPLICATION_NAME", "argus-forge"),
             pgbouncer_transaction_mode=reader.get_bool("PGBOUNCER_TRANSACTION_MODE", False),
-            use_null_pool=reader.get_bool("USE_NULL_POOL", False),
+            use_null_pool=reader.get_optional_bool("USE_NULL_POOL"),
+            pgbouncer_prepared_statements=reader.get_bool("PGBOUNCER_PREPARED_STATEMENTS", False),
             statement_cache_size=reader.get_int("STATEMENT_CACHE_SIZE", 100, min_value=0),
             prepared_statement_cache_size=reader.get_int("PREPARED_STATEMENT_CACHE_SIZE", 100, min_value=0),
         )
@@ -94,9 +98,12 @@ def create_engine_and_session_factory(
         "pool_pre_ping": settings.pool_pre_ping,
     }
     if raw_dsn.startswith("postgresql+asyncpg"):
-        stmt_cache = 0 if settings.pgbouncer_transaction_mode else settings.statement_cache_size
-        prep_cache = 0 if settings.pgbouncer_transaction_mode else settings.prepared_statement_cache_size
-        use_null_pool = settings.pgbouncer_transaction_mode or settings.use_null_pool
+        disable_prep = settings.pgbouncer_transaction_mode and not settings.pgbouncer_prepared_statements
+        stmt_cache = 0 if disable_prep else settings.statement_cache_size
+        prep_cache = 0 if disable_prep else settings.prepared_statement_cache_size
+        use_null_pool = (
+            settings.pgbouncer_transaction_mode if settings.use_null_pool is None else settings.use_null_pool
+        )
 
         server_settings: dict[str, str] = {"application_name": settings.application_name}
         if not settings.pgbouncer_transaction_mode:
@@ -109,10 +116,12 @@ def create_engine_and_session_factory(
             "server_settings": server_settings,
         }
         engine_kwargs["connect_args"] = connect_args
-        if use_null_pool:
-            # NullPool avoids double-pooling in front of PgBouncer and skips pre-ping overhead per checkout.
-            engine_kwargs["poolclass"] = NullPool
+        if settings.pgbouncer_transaction_mode or use_null_pool:
+            # Skip extra SELECT 1 pre-ping per checkout when pooling through PgBouncer or NullPool.
             engine_kwargs["pool_pre_ping"] = False
+        if use_null_pool:
+            # NullPool prevents stale multi-pod client sockets in front of PgBouncer.
+            engine_kwargs["poolclass"] = NullPool
         else:
             engine_kwargs.update(
                 {
@@ -125,14 +134,20 @@ def create_engine_and_session_factory(
 
     engine = create_async_engine(raw_dsn, **engine_kwargs)
     if raw_dsn.startswith("postgresql+asyncpg") and settings.pgbouncer_transaction_mode:
-        # PgBouncer rejects statement_timeout/lock_timeout in startup packets; apply them safely per-tx via SET LOCAL.
+        # PgBouncer rejects startup statement_timeout/lock_timeout; apply via a single extended-protocol query when > 0.
         stmt_ms = int(settings.statement_timeout_ms)
         lock_ms = int(settings.lock_timeout_ms)
+        clauses: list[str] = []
+        if stmt_ms > 0:
+            clauses.append(f"set_config('statement_timeout', '{stmt_ms}', true)")
+        if lock_ms > 0:
+            clauses.append(f"set_config('lock_timeout', '{lock_ms}', true)")
+        if clauses:
+            timeout_sql = "SELECT " + ", ".join(clauses)
 
-        @event.listens_for(engine.sync_engine, "begin")
-        def _apply_pgbouncer_tx_timeouts(conn: Any) -> None:
-            conn.exec_driver_sql(f"SET LOCAL statement_timeout = {stmt_ms}")
-            conn.exec_driver_sql(f"SET LOCAL lock_timeout = {lock_ms}")
+            @event.listens_for(engine.sync_engine, "begin")
+            def _apply_pgbouncer_tx_timeouts(conn: Any) -> None:
+                conn.exec_driver_sql(timeout_sql).close()
 
     # expire_on_commit=False prevents async MissingGreenlet errors when reading attributes after commit().
     session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
