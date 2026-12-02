@@ -1,11 +1,13 @@
 from __future__ import annotations
+
 import asyncio
-from collections.abc import Awaitable, Callable
 import math
+from collections.abc import Awaitable, Callable
 from typing import TypeVar
+
 from argus_forge.core.clock import DEFAULT_CLOCK, Clock
 from argus_forge.core.context import OperationContext, get_current_context, use_context
-from argus_forge.core.errors import ConfigurationError , OperationCanceledError, OperationTimeoutError
+from argus_forge.core.errors import ConfigurationError, OperationCanceledError, OperationTimeoutError
 from argus_forge.core.metrics import NOOP_METRICS, Metrics
 
 T = TypeVar("T")
@@ -36,10 +38,13 @@ fn: Callable[[], Awaitable[T]],
     scoped_ctx.check_active(clock=clock)
     remaining = scoped_ctx.remaining_seconds(clock=clock)
 
-    #create both tasks inside use_context() because asyncio.create_task() 
+    async def _run() -> T:
+        return await fn()
+
+    #create both tasks inside use_context() because asyncio.create_task()
     #snapshots ContextVars at creation time
     with use_context(scoped_ctx):
-        work_task = asyncio.create_task(fn())
+        work_task: asyncio.Task[T] = asyncio.create_task(_run())
         cancel_task = asyncio.create_task(scoped_ctx.wait_canceled())
 
     timer = asyncio.timeout(remaining)
