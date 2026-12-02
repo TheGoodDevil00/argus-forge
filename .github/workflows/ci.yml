@@ -44,6 +44,18 @@ jobs:
           --health-interval=5s
           --health-timeout=5s
           --health-retries=10
+      pgbouncer:
+        image: edoburu/pgbouncer:latest
+        env:
+          DB_USER: argus
+          DB_PASSWORD: argus
+          DB_HOST: postgres
+          DB_NAME: argus_forge
+          POOL_MODE: transaction
+          MAX_CLIENT_CONN: 200
+          DEFAULT_POOL_SIZE: 20
+        ports:
+          - 6432:5432
       mailpit:
         image: axllent/mailpit:latest
         ports:
@@ -60,10 +72,18 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: uv sync --extra dev
-      - name: Integration tests
+      - name: Integration tests (direct Postgres + Mailpit)
         env:
           ARGUS_RUN_INTEGRATION: "1"
           ARGUS_TEST_DB_DSN: postgresql+asyncpg://argus:argus@localhost:5432/argus_forge
           ARGUS_TEST_SMTP_HOST: localhost
           ARGUS_TEST_SMTP_PORT: "1025"
         run: uv run pytest tests/integration
+      - name: Integration tests (PgBouncer transaction pooling)
+        env:
+          ARGUS_RUN_INTEGRATION: "1"
+          ARGUS_TEST_DB_DSN: postgresql+asyncpg://argus:argus@localhost:6432/argus_forge
+          ARGUS_TEST_PGBOUNCER: "1"
+          ARGUS_TEST_SMTP_HOST: localhost
+          ARGUS_TEST_SMTP_PORT: "1025"
+        run: uv run pytest tests/integration/test_keyset_pagination.py tests/integration/test_outbox_skip_locked.py
