@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import NullPool, text
+from sqlalchemy import NullPool, event, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -98,14 +98,15 @@ def create_engine_and_session_factory(
         prep_cache = 0 if settings.pgbouncer_transaction_mode else settings.prepared_statement_cache_size
         use_null_pool = settings.pgbouncer_transaction_mode or settings.use_null_pool
 
+        server_settings: dict[str, str] = {"application_name": settings.application_name}
+        if not settings.pgbouncer_transaction_mode:
+            server_settings["statement_timeout"] = str(settings.statement_timeout_ms)
+            server_settings["lock_timeout"] = str(settings.lock_timeout_ms)
+
         connect_args: dict[str, Any] = {
             "statement_cache_size": stmt_cache,
             "prepared_statement_cache_size": prep_cache,
-            "server_settings": {
-                "application_name": settings.application_name,
-                "statement_timeout": str(settings.statement_timeout_ms),
-                "lock_timeout": str(settings.lock_timeout_ms),
-            },
+            "server_settings": server_settings,
         }
         engine_kwargs["connect_args"] = connect_args
         if use_null_pool:
@@ -123,6 +124,16 @@ def create_engine_and_session_factory(
             )
 
     engine = create_async_engine(raw_dsn, **engine_kwargs)
+    if raw_dsn.startswith("postgresql+asyncpg") and settings.pgbouncer_transaction_mode:
+        # PgBouncer rejects statement_timeout/lock_timeout in startup packets; apply them safely per-tx via SET LOCAL.
+        stmt_ms = int(settings.statement_timeout_ms)
+        lock_ms = int(settings.lock_timeout_ms)
+
+        @event.listens_for(engine.sync_engine, "begin")
+        def _apply_pgbouncer_tx_timeouts(conn: Any) -> None:
+            conn.exec_driver_sql(f"SET LOCAL statement_timeout = {stmt_ms}")
+            conn.exec_driver_sql(f"SET LOCAL lock_timeout = {lock_ms}")
+
     # expire_on_commit=False prevents async MissingGreenlet errors when reading attributes after commit().
     session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
     return engine, session_factory
