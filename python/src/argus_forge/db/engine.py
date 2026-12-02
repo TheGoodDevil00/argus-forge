@@ -1,11 +1,12 @@
-# Async SQLAlchemy 2.0 + asyncpg engine and pool lifecycle management for Postgres.
+# Async SQLAlchemy 2.0 + asyncpg engine and pool lifecycle management for Postgres & PgBouncer.
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import NullPool, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -35,6 +36,11 @@ class DatabaseSettings:
     lock_timeout_ms: int = 5_000
     echo: bool = False
     application_name: str = "argus-forge"
+    # Enable when routing through PgBouncer in POOL_MODE=transaction: disables prepared caches and client pooling.
+    pgbouncer_transaction_mode: bool = False
+    use_null_pool: bool = False
+    statement_cache_size: int = 100
+    prepared_statement_cache_size: int = 100
 
     def __post_init__(self) -> None:
         if not self.dsn.get_secret_value():
@@ -43,13 +49,15 @@ class DatabaseSettings:
             raise ConfigurationError("pool_size must be >= 1", details={"pool_size": self.pool_size})
         if self.max_overflow < 0:
             raise ConfigurationError("max_overflow must be >= 0", details={"max_overflow": self.max_overflow})
-        if self.pool_timeout_seconds <= 0:
+        if not math.isfinite(self.pool_timeout_seconds) or self.pool_timeout_seconds <= 0:
             raise ConfigurationError(
-                "pool_timeout_seconds must be > 0",
+                "pool_timeout_seconds must be a finite number > 0",
                 details={"pool_timeout_seconds": self.pool_timeout_seconds},
             )
         if self.statement_timeout_ms < 0 or self.lock_timeout_ms < 0:
             raise ConfigurationError("statement_timeout_ms and lock_timeout_ms must be >= 0")
+        if self.statement_cache_size < 0 or self.prepared_statement_cache_size < 0:
+            raise ConfigurationError("Prepared statement cache sizes must be >= 0")
 
     @classmethod
     def from_env(
@@ -70,6 +78,10 @@ class DatabaseSettings:
             lock_timeout_ms=reader.get_int("LOCK_TIMEOUT_MS", 5_000, min_value=0),
             echo=reader.get_bool("ECHO", False),
             application_name=reader.get_str("APPLICATION_NAME", "argus-forge"),
+            pgbouncer_transaction_mode=reader.get_bool("PGBOUNCER_TRANSACTION_MODE", False),
+            use_null_pool=reader.get_bool("USE_NULL_POOL", False),
+            statement_cache_size=reader.get_int("STATEMENT_CACHE_SIZE", 100, min_value=0),
+            prepared_statement_cache_size=reader.get_int("PREPARED_STATEMENT_CACHE_SIZE", 100, min_value=0),
         )
 
 
@@ -82,22 +94,33 @@ def create_engine_and_session_factory(
         "pool_pre_ping": settings.pool_pre_ping,
     }
     if raw_dsn.startswith("postgresql+asyncpg"):
-        # Pass server_settings only for asyncpg so Postgres enforces query/lock ceilings per connection.
-        engine_kwargs.update(
-            {
-                "pool_size": settings.pool_size,
-                "max_overflow": settings.max_overflow,
-                "pool_timeout": settings.pool_timeout_seconds,
-                "pool_recycle": settings.pool_recycle_seconds,
-                "connect_args": {
-                    "server_settings": {
-                        "application_name": settings.application_name,
-                        "statement_timeout": str(settings.statement_timeout_ms),
-                        "lock_timeout": str(settings.lock_timeout_ms),
-                    }
-                },
-            }
-        )
+        stmt_cache = 0 if settings.pgbouncer_transaction_mode else settings.statement_cache_size
+        prep_cache = 0 if settings.pgbouncer_transaction_mode else settings.prepared_statement_cache_size
+        use_null_pool = settings.pgbouncer_transaction_mode or settings.use_null_pool
+
+        connect_args: dict[str, Any] = {
+            "statement_cache_size": stmt_cache,
+            "prepared_statement_cache_size": prep_cache,
+            "server_settings": {
+                "application_name": settings.application_name,
+                "statement_timeout": str(settings.statement_timeout_ms),
+                "lock_timeout": str(settings.lock_timeout_ms),
+            },
+        }
+        engine_kwargs["connect_args"] = connect_args
+        if use_null_pool:
+            # NullPool avoids double-pooling in front of PgBouncer and skips pre-ping overhead per checkout.
+            engine_kwargs["poolclass"] = NullPool
+            engine_kwargs["pool_pre_ping"] = False
+        else:
+            engine_kwargs.update(
+                {
+                    "pool_size": settings.pool_size,
+                    "max_overflow": settings.max_overflow,
+                    "pool_timeout": settings.pool_timeout_seconds,
+                    "pool_recycle": settings.pool_recycle_seconds,
+                }
+            )
 
     engine = create_async_engine(raw_dsn, **engine_kwargs)
     # expire_on_commit=False prevents async MissingGreenlet errors when reading attributes after commit().
