@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import TypeVar
 
 from sqlalchemy.exc import DBAPIError
@@ -12,7 +13,7 @@ from argus_forge.core.context import OperationContext
 from argus_forge.core.errors import ArgusError
 from argus_forge.core.metrics import NOOP_METRICS, Metrics
 from argus_forge.resilience.backoff import ExponentialBackoff
-from argus_forge.resilience.retry import RetryPolicy
+from argus_forge.resilience.retry import RetryPolicy, default_retry_predicate
 
 from .session import IsolationLevel, session_scope
 
@@ -60,18 +61,23 @@ async def run_in_tx_with_retry(
     clock: Clock = DEFAULT_CLOCK,
     metrics: Metrics = NOOP_METRICS,
 ) -> T:
-    # Always build a policy using is_retryable_db_error unless caller explicitly supplied one.
-    active_policy = (
-        RetryPolicy(
+    if policy is None:
+        active_policy = RetryPolicy(
             max_attempts=4,
             backoff=ExponentialBackoff(base_seconds=0.02, max_seconds=1.0),
             retry_on=is_retryable_db_error,
             clock=clock,
             metrics=metrics,
         )
-        if policy is None
-        else policy
-    )
+    else:
+        # Ensure custom RetryPolicy instances using the default predicate still match Postgres SQLSTATE 40001/40P01.
+        retry_fn = is_retryable_db_error if policy.retry_on is default_retry_predicate else policy.retry_on
+        active_policy = replace(
+            policy,
+            retry_on=retry_fn,
+            clock=clock if policy.clock is DEFAULT_CLOCK else policy.clock,
+            metrics=metrics if policy.metrics is NOOP_METRICS else policy.metrics,
+        )
 
     async def _attempt() -> T:
         # Each retry opens a brand-new transaction so no dirty ORM/snapshot state carries across attempts.
