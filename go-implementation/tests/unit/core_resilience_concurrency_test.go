@@ -245,3 +245,60 @@ func TestSingleFlightFollowerIsolationAndOrphanCancel(t *testing.T) {
 		t.Fatalf("expected orphaned SingleFlight leader to be canceled")
 	}
 }
+
+func TestRateLimiterAndIdempotencyDefaultsAndWorkerStopCancel(t *testing.T) {
+	// Default maxKeys (nil -> 10_000) works safely without panic, and ttl <= 0 fails loudly.
+	clk := testutil.NewFakeClock(0, false)
+	rl, err := concurrency.NewTokenBucketRateLimiter(1000.0, 10.0, "default-bounded", nil, clk, nil)
+	if err != nil {
+		t.Fatalf("NewTokenBucketRateLimiter(nil): %v", err)
+	}
+	for range 50 {
+		dec, err := rl.Allow(context.Background(), "hot-key", 0.1)
+		if err != nil || !dec.Allowed {
+			t.Fatalf("rl.Allow failed: dec=%#v err=%v", dec, err)
+		}
+	}
+
+	memStore, err := concurrency.NewInMemoryIdempotencyStore(nil, clk)
+	if err != nil {
+		t.Fatalf("NewInMemoryIdempotencyStore(nil): %v", err)
+	}
+	if _, err := memStore.TryAcquire(context.Background(), "k", "h", 0); !core.HasCode(err, core.CodeConfiguration) {
+		t.Fatalf("expected ConfigurationError on ttl=0, got %v", err)
+	}
+	if _, err := concurrency.NewIdempotencyExecutor(memStore, 0, nil); !core.HasCode(err, core.CodeConfiguration) {
+		t.Fatalf("expected ConfigurationError on executor ttl=0, got %v", err)
+	}
+
+	// Stopping WorkerPool after drain timeout cancels remaining dequeued jobs instead of running them.
+	drain := 0.02
+	wp, err := concurrency.NewWorkerPool(concurrency.WorkerPoolConfig{
+		Name:                "cancel-queued",
+		WorkerCount:         1,
+		MaxQueueSize:        4,
+		DrainTimeoutSeconds: &drain,
+	})
+	if err != nil {
+		t.Fatalf("NewWorkerPool: %v", err)
+	}
+	if err := wp.Start(context.Background()); err != nil {
+		t.Fatalf("wp.Start: %v", err)
+	}
+	job1Started := make(chan struct{})
+	var job2Ran atomic.Bool
+	_ = wp.Enqueue(context.Background(), nil, func(c context.Context) error {
+		close(job1Started)
+		<-c.Done()
+		return c.Err()
+	})
+	<-job1Started
+	_ = wp.Enqueue(context.Background(), nil, func(context.Context) error {
+		job2Ran.Store(true)
+		return nil
+	})
+	_ = wp.Stop(context.Background())
+	if job2Ran.Load() {
+		t.Fatalf("queued job ran after WorkerPool Stop canceled worker context")
+	}
+}

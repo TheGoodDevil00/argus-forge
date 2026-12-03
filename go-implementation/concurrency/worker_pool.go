@@ -278,7 +278,9 @@ func (wp *WorkerPool) workerLoop(q chan *workItem, wCtx context.Context) {
 		}
 		var val any
 		var err error
-		if item.op != nil {
+		if wCtx.Err() != nil {
+			err = core.OperationCanceledError("Worker pool stopped before dequeued item executed", map[string]any{"pool": wp.name}, wCtx.Err())
+		} else if item.op != nil {
 			err = item.op.CheckActive(wp.clock)
 		}
 		if err == nil {

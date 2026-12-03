@@ -70,7 +70,11 @@ func NewTokenBucketRateLimiter(
 			"capacity": capacity,
 		})
 	}
-	if maxKeys != nil && *maxKeys < 1 {
+	if maxKeys == nil {
+		v := 10_000
+		maxKeys = &v
+	}
+	if *maxKeys < 1 {
 		return nil, core.ConfigurationError("max_keys must be >= 1 when set", map[string]any{
 			"max_keys": *maxKeys,
 		})
