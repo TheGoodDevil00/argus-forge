@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import math
 from collections import OrderedDict
@@ -127,6 +128,10 @@ class InMemoryIdempotencyStore:
         request_hash: str,
         ttl_seconds: float,
     ) -> AcquireOutcome:
+        if not key:
+            raise ConfigurationError("Idempotency key must be non-empty")
+        if not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
+            raise ConfigurationError("ttl_seconds must be a finite number > 0", details={"ttl_seconds": ttl_seconds})
         now = self._clock.utc_now()
         existing = self._evict_if_expired(key, now)
         if existing is not None:
@@ -158,9 +163,15 @@ class InMemoryIdempotencyStore:
         *,
         request_hash: str,
         response_payload: Any,
+        expected_created_at: datetime | None = None,
     ) -> None:
         existing = self._records.get(key)
-        if existing is None or existing.request_hash != request_hash:
+        if (
+            existing is None
+            or existing.request_hash != request_hash
+            or existing.status != IdempotencyStatus.IN_PROGRESS
+            or (expected_created_at is not None and existing.created_at != expected_created_at)
+        ):
             return
         self._records[key] = IdempotencyRecord(
             key=existing.key,
@@ -172,12 +183,19 @@ class InMemoryIdempotencyStore:
         )
         self._records.move_to_end(key)
 
-    async def release(self, key: str, *, request_hash: str) -> None:
+    async def release(
+        self,
+        key: str,
+        *,
+        request_hash: str,
+        expected_created_at: datetime | None = None,
+    ) -> None:
         existing = self._records.get(key)
         if (
             existing is not None
             and existing.request_hash == request_hash
             and existing.status == IdempotencyStatus.IN_PROGRESS
+            and (expected_created_at is None or existing.created_at == expected_created_at)
         ):
             self._records.pop(key, None)
 
@@ -195,6 +213,8 @@ class IdempotencyExecutor:
         self._store = store
         self._ttl_seconds = ttl_seconds
         self._metrics = metrics
+        self._fenced_complete = "expected_created_at" in inspect.signature(store.complete).parameters
+        self._fenced_release = "expected_created_at" in inspect.signature(store.release).parameters
 
     async def execute(
         self,
@@ -229,11 +249,18 @@ class IdempotencyExecutor:
             self._metrics.increment("idempotency_replayed_total")
             return outcome.record.response_payload  # type: ignore[no-any-return]
 
+        acquired_at = getattr(outcome.record, "created_at", None) if outcome.record is not None else None
+
         try:
             result = await fn()
         except BaseException as exc:
             # Shield release so outer Task cancellation does not strand the IN_PROGRESS lock until TTL expiry.
-            release_task = asyncio.create_task(self._store.release(key, request_hash=request_hash))
+            release_coro = (
+                self._store.release(key, request_hash=request_hash, expected_created_at=acquired_at)  # type: ignore[call-arg]
+                if self._fenced_release and acquired_at is not None
+                else self._store.release(key, request_hash=request_hash)
+            )
+            release_task = asyncio.create_task(release_coro)
             while not release_task.done():
                 try:
                     await asyncio.shield(release_task)
@@ -247,7 +274,15 @@ class IdempotencyExecutor:
                     pass
             raise
 
-        await self._store.complete(key, request_hash=request_hash, response_payload=result)
+        if self._fenced_complete and acquired_at is not None:
+            await self._store.complete(
+                key,
+                request_hash=request_hash,
+                response_payload=result,
+                expected_created_at=acquired_at,  # type: ignore[call-arg]
+            )
+        else:
+            await self._store.complete(key, request_hash=request_hash, response_payload=result)
         self._metrics.increment("idempotency_executed_total")
         return result
 

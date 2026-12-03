@@ -5,7 +5,11 @@ import asyncio
 
 import pytest
 
-from argus_forge.concurrency.idempotency import IdempotencyExecutor, InMemoryIdempotencyStore
+from argus_forge.concurrency.idempotency import (
+    IdempotencyExecutor,
+    InMemoryIdempotencyStore,
+    compute_request_hash,
+)
 from argus_forge.concurrency.limiter import BulkheadRegistry
 from argus_forge.concurrency.rate_limiter import RateLimitExceededError, TokenBucketRateLimiter
 from argus_forge.concurrency.single_flight import SingleFlight
@@ -107,3 +111,27 @@ async def test_worker_pool_single_flight_and_idempotency() -> None:
     assert res == {"done": 2}
     with pytest.raises(IdempotencyConflictError):
         await idem.execute("cancel-key", request_payload={"x": 99}, fn=slow_op)
+
+    # Stale owner fencing: slow worker A cannot overwrite or delete worker B's reclaimed record.
+    h = compute_request_hash({"v": 1})
+    acq1 = await store.try_acquire("fenced", request_hash=h, ttl_seconds=5.0)
+    assert acq1.acquired and acq1.record is not None
+    clock.advance(6.0)
+    acq2 = await store.try_acquire("fenced", request_hash=h, ttl_seconds=5.0)
+    assert acq2.acquired and acq2.record is not None
+    await store.complete(
+        "fenced",
+        request_hash=h,
+        response_payload={"owner": "stale"},
+        expected_created_at=acq1.record.created_at,
+    )
+    await store.release("fenced", request_hash=h, expected_created_at=acq1.record.created_at)
+    await store.complete(
+        "fenced",
+        request_hash=h,
+        response_payload={"owner": "fresh"},
+        expected_created_at=acq2.record.created_at,
+    )
+    replay = await store.try_acquire("fenced", request_hash=h, ttl_seconds=5.0)
+    assert not replay.acquired and replay.record is not None
+    assert replay.record.response_payload == {"owner": "fresh"}

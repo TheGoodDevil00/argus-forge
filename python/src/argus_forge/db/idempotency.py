@@ -16,10 +16,13 @@ from sqlalchemy import (
     RowMapping,
     String,
     Table,
+    bindparam,
     delete,
     exists,
+    func,
     literal,
     select,
+    text,
     union_all,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -95,8 +98,8 @@ def _build_acquire_or_get_stmt(
     *,
     key: str,
     request_hash: str,
-    now: datetime,
-    expires_at: datetime,
+    now_expr: Any,
+    expires_expr: Any,
 ) -> Any:
     """Build a single-statement Postgres CTE that inserts, reclaims expired rows, or reads active state."""
     t = idempotency_keys_table
@@ -105,8 +108,8 @@ def _build_acquire_or_get_stmt(
         request_hash=request_hash,
         status="IN_PROGRESS",
         response_json=None,
-        created_at=now,
-        expires_at=expires_at,
+        created_at=now_expr,
+        expires_at=expires_expr,
     )
     upsert = (
         ins.on_conflict_do_update(
@@ -118,7 +121,7 @@ def _build_acquire_or_get_stmt(
                 "created_at": ins.excluded.created_at,
                 "expires_at": ins.excluded.expires_at,
             },
-            where=(t.c.expires_at <= now),
+            where=(t.c.expires_at <= now_expr),
         )
         .returning(
             literal(True).label("acquired"),
@@ -141,6 +144,18 @@ def _build_acquire_or_get_stmt(
         t.c.expires_at,
     ).where(t.c.key == key, ~exists(select(1).select_from(upsert)))
     return union_all(select(upsert), existing)
+
+
+def _clock_bounds(clock: Clock, ttl_seconds: float) -> tuple[Any, Any]:
+    """Use Postgres server clock_timestamp() for the default system clock to avoid cross-node skew."""
+    if clock is DEFAULT_CLOCK:
+        db_now = func.clock_timestamp()
+        db_expires = db_now + text("make_interval(secs => :ttl_secs)").bindparams(
+            bindparam("ttl_secs", float(ttl_seconds))
+        )
+        return db_now, db_expires
+    now = clock.utc_now()
+    return now, now + timedelta(seconds=ttl_seconds)
 
 
 def _row_to_outcome(row: RowMapping, *, acquired_override: bool | None = None) -> PgAcquireOutcome:
@@ -182,13 +197,12 @@ class PostgresIdempotencyStore:
 
         # Retry loop handles MVCC snapshot races (or REPEATABLE READ contention) when a peer commits/releases mid-flight.
         for _ in range(5):
-            now = self._clock.utc_now()
-            expires_at = now + timedelta(seconds=ttl_seconds)
+            now_expr, expires_expr = _clock_bounds(self._clock, ttl_seconds)
             stmt = _build_acquire_or_get_stmt(
                 key=key,
                 request_hash=request_hash,
-                now=now,
-                expires_at=expires_at,
+                now_expr=now_expr,
+                expires_expr=expires_expr,
             )
             async with session_scope(self._session_factory) as session:
                 row = (await session.execute(stmt)).mappings().one_or_none()
@@ -213,34 +227,46 @@ class PostgresIdempotencyStore:
         *,
         request_hash: str,
         response_payload: Any,
+        expected_created_at: datetime | None = None,
     ) -> None:
         encoded = _serialize_response_json(response_payload)
+        filters = [
+            idempotency_keys_table.c.key == key,
+            idempotency_keys_table.c.request_hash == request_hash,
+            idempotency_keys_table.c.status == "IN_PROGRESS",
+        ]
+        if expected_created_at is not None:
+            filters.append(idempotency_keys_table.c.created_at == expected_created_at)
         async with session_scope(self._session_factory) as session:
             await session.execute(
                 idempotency_keys_table.update()
-                .where(
-                    idempotency_keys_table.c.key == key,
-                    idempotency_keys_table.c.request_hash == request_hash,
-                )
+                .where(*filters)
                 .values(status="COMPLETED", response_json=encoded)
             )
 
-    async def release(self, key: str, *, request_hash: str) -> None:
+    async def release(
+        self,
+        key: str,
+        *,
+        request_hash: str,
+        expected_created_at: datetime | None = None,
+    ) -> None:
+        filters = [
+            idempotency_keys_table.c.key == key,
+            idempotency_keys_table.c.request_hash == request_hash,
+            idempotency_keys_table.c.status == "IN_PROGRESS",
+        ]
+        if expected_created_at is not None:
+            filters.append(idempotency_keys_table.c.created_at == expected_created_at)
         async with session_scope(self._session_factory) as session:
-            await session.execute(
-                delete(idempotency_keys_table).where(
-                    idempotency_keys_table.c.key == key,
-                    idempotency_keys_table.c.request_hash == request_hash,
-                    idempotency_keys_table.c.status == "IN_PROGRESS",
-                )
-            )
+            await session.execute(delete(idempotency_keys_table).where(*filters))
 
     async def cleanup_expired(self, *, batch_size: int = 1000) -> int:
         """Delete up to batch_size expired keys out-of-band so hot requests skip DELETE."""
         if batch_size < 1:
             raise ConfigurationError("batch_size must be >= 1", details={"batch_size": batch_size})
-        now = self._clock.utc_now()
-        stale_keys = select(idempotency_keys_table.c.key).where(idempotency_keys_table.c.expires_at <= now).limit(
+        now_expr = func.clock_timestamp() if self._clock is DEFAULT_CLOCK else self._clock.utc_now()
+        stale_keys = select(idempotency_keys_table.c.key).where(idempotency_keys_table.c.expires_at <= now_expr).limit(
             batch_size
         )
         async with session_scope(self._session_factory) as session:
@@ -278,13 +304,12 @@ async def execute_idempotent_tx(
     can_reselect_in_tx = isolation_level in (None, IsolationLevel.READ_COMMITTED)
 
     for _ in range(5):
-        now = clock.utc_now()
-        expires_at = now + timedelta(seconds=ttl_seconds)
+        now_expr, expires_expr = _clock_bounds(clock, ttl_seconds)
         stmt = _build_acquire_or_get_stmt(
             key=key,
             request_hash=request_hash,
-            now=now,
-            expires_at=expires_at,
+            now_expr=now_expr,
+            expires_expr=expires_expr,
         )
         async with session_scope(session_factory, isolation_level=isolation_level) as session:
             row = (await session.execute(stmt)).mappings().one_or_none()
