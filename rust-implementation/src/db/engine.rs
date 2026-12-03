@@ -450,18 +450,33 @@ impl DatabaseEngine {
         Ok(pool)
     }
 
-    /// Acquires a managed connection from the pool.
+    /// Acquires a managed connection from the pool, retiring connections older than `pool_recycle_seconds`.
     pub async fn acquire(&self) -> ArgusResult<ManagedConnection> {
         let pool = self
             .pool()
             .ok_or_else(|| ArgusError::configuration("DatabaseEngine has not been started"))?;
+        let use_null = self.settings.effective_use_null_pool();
+        let recycle_after = (!use_null && self.settings.pool_recycle_seconds > 0)
+            .then(|| Duration::from_secs(self.settings.pool_recycle_seconds));
+        let max_attempts = (self.settings.pool_size + self.settings.max_overflow).max(1) + 1;
+
+        for _ in 0..max_attempts {
+            let obj = pool.get().await.map_err(|e| {
+                ArgusError::external_dependency(format!("Failed to acquire Postgres connection: {e}"))
+            })?;
+            if let Some(max_age) = recycle_after
+                && deadpool_postgres::Object::metrics(&obj).created.elapsed() >= max_age
+            {
+                let _ = deadpool_postgres::Object::take(obj);
+                continue;
+            }
+            return Ok(ManagedConnection::new(obj, use_null));
+        }
+
         let obj = pool.get().await.map_err(|e| {
             ArgusError::external_dependency(format!("Failed to acquire Postgres connection: {e}"))
         })?;
-        Ok(ManagedConnection::new(
-            obj,
-            self.settings.effective_use_null_pool(),
-        ))
+        Ok(ManagedConnection::new(obj, use_null))
     }
 
     /// Executes `SELECT 1` to verify database connectivity.
