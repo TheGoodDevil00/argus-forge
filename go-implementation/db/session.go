@@ -78,7 +78,15 @@ func sessionScopeWithTimeoutMode[T any](
 		txOpts.AccessMode = pgx.ReadWrite
 	}
 
-	tx, err := engine.Pool().BeginTx(ctx, txOpts)
+	beginCtx := ctx
+	var beginCancel context.CancelFunc
+	if acquireTimeout := engine.AcquireTimeout(); acquireTimeout > 0 {
+		beginCtx, beginCancel = context.WithTimeout(ctx, acquireTimeout)
+	}
+	tx, err := engine.Pool().BeginTx(beginCtx, txOpts)
+	if beginCancel != nil {
+		beginCancel()
+	}
 	if err != nil {
 		return zero, err
 	}

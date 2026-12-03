@@ -235,6 +235,12 @@ func (e *DatabaseEngine) Name() string                  { return e.name }
 func (e *DatabaseEngine) Pool() *pgxpool.Pool           { return e.pool }
 func (e *DatabaseEngine) Settings() DatabaseSettings    { return e.settings }
 func (e *DatabaseEngine) PgBouncerTimeoutSQL() string   { return e.pgbouncerTimeoutSQL }
+func (e *DatabaseEngine) AcquireTimeout() time.Duration {
+	if e.settings.PoolTimeoutSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(e.settings.PoolTimeoutSeconds * float64(time.Second))
+}
 
 func (e *DatabaseEngine) buildPoolConfig() (*pgxpool.Config, error) {
 	dsn := NormalizeDSN(e.settings.DSN.SecretValue())
@@ -279,8 +285,23 @@ func (e *DatabaseEngine) buildPoolConfig() (*pgxpool.Config, error) {
 		totalMax = 1
 	}
 	cfg.MaxConns = totalMax
+	if e.settings.PoolTimeoutSeconds > 0 {
+		cfg.ConnConfig.ConnectTimeout = time.Duration(e.settings.PoolTimeoutSeconds * float64(time.Second))
+	}
 	if e.settings.PoolRecycleSeconds > 0 {
 		cfg.MaxConnLifetime = time.Duration(e.settings.PoolRecycleSeconds) * time.Second
+	}
+
+	if e.settings.PoolPrePing && !e.settings.PgBouncerTransactionMode && !useNullPool {
+		pingTimeout := cfg.ConnConfig.ConnectTimeout
+		cfg.BeforeAcquire = func(pingCtx context.Context, conn *pgx.Conn) bool {
+			if pingTimeout > 0 {
+				var cancel context.CancelFunc
+				pingCtx, cancel = context.WithTimeout(pingCtx, pingTimeout)
+				defer cancel()
+			}
+			return conn.Ping(pingCtx) == nil
+		}
 	}
 
 	if useNullPool {
