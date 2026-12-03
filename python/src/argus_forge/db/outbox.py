@@ -137,10 +137,9 @@ class OutboxWriter:
                 separators=(",", ":"),
                 ensure_ascii=False,
                 allow_nan=False,
-                default=str,
             )
         except (TypeError, ValueError) as exc:
-            raise ConfigurationError("Outbox payload must be JSON serializable") from exc
+            raise ConfigurationError("Outbox payload must be strict JSON serializable") from exc
 
         stmt = (
             outbox_events_table.insert()
