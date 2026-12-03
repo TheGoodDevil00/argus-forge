@@ -361,6 +361,13 @@ pub fn decode_cursor(cursor: &str) -> ArgusResult<DecodedCursor> {
 
 type TypedParam = (Box<dyn ToSql + Sync + Send>, Type);
 
+fn placeholder_for_value(value: &CursorValue, param_idx: usize) -> String {
+    match value {
+        CursorValue::Decimal(_) => format!("${param_idx}::numeric"),
+        _ => format!("${param_idx}"),
+    }
+}
+
 fn build_lexicographic_seek(
     columns: &[&str],
     values: &[CursorValue],
@@ -380,11 +387,14 @@ fn build_lexicographic_seek(
             "<"
         };
         if columns.len() == 1 {
-            return Ok((format!("{} {} ${}", columns[0], op, start_param), params));
+            let ph = placeholder_for_value(&values[0], start_param);
+            return Ok((format!("{} {} {}", columns[0], op, ph), params));
         }
         let lhs = columns.join(", ");
-        let rhs: Vec<String> = (0..columns.len())
-            .map(|i| format!("${}", start_param + i))
+        let rhs: Vec<String> = values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| placeholder_for_value(v, start_param + i))
             .collect();
         return Ok((format!("({lhs}) {op} ({})", rhs.join(", ")), params));
     }
@@ -399,9 +409,11 @@ fn build_lexicographic_seek(
         };
         let mut parts = Vec::with_capacity(idx + 1);
         for (j, prev_col) in columns.iter().take(idx).enumerate() {
-            parts.push(format!("{prev_col} = ${}", start_param + j));
+            let ph = placeholder_for_value(&values[j], start_param + j);
+            parts.push(format!("{prev_col} = {ph}"));
         }
-        parts.push(format!("{col} {op} ${}", start_param + idx));
+        let ph = placeholder_for_value(&values[idx], start_param + idx);
+        parts.push(format!("{col} {op} {ph}"));
         branches.push(format!("({})", parts.join(" AND ")));
     }
     Ok((format!("({})", branches.join(" OR ")), params))
