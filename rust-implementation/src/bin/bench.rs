@@ -795,8 +795,29 @@ async fn http_create_order(
     }
 }
 
+fn env_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(default)
+}
+
+fn env_f64(name: &str, default: f64) -> f64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(default)
+}
+
 async fn run_http_e2e_server(cfg: &CliArgs) {
-    let engine = new_bench_db(&cfg.dsn, cfg.pgbouncer, cfg.null_pool, 24, 12).await;
+    let pool_size = env_usize("ARGUS_POOL_SIZE", 24);
+    let max_overflow = env_usize("ARGUS_MAX_OVERFLOW", 12);
+    let limiter_cap = env_usize("ARGUS_LIMITER_CAP", 64);
+    let rate_per_sec = env_f64("ARGUS_RATE_PER_SEC", 10_000.0);
+    let rate_cap = env_f64("ARGUS_RATE_CAP", 2_000.0);
+    let relay_conc = env_usize("ARGUS_RELAY_CONCURRENCY", 10);
+
+    let engine = new_bench_db(&cfg.dsn, cfg.pgbouncer, cfg.null_pool, pool_size, max_overflow).await;
     ensure_canonical_schema(&engine)
         .await
         .expect("canonical schema");
@@ -826,9 +847,9 @@ async fn run_http_e2e_server(cfg: &CliArgs) {
     transport.start_transport().await.expect("smtp start");
 
     let limiter =
-        Arc::new(ConcurrencyLimiter::new(64, "db-write", Some(10.0), None, None).expect("limiter"));
+        Arc::new(ConcurrencyLimiter::new(limiter_cap, "db-write", Some(10.0), None, None).expect("limiter"));
     let rate_limiter = Arc::new(
-        TokenBucketRateLimiter::new(10_000.0, 2_000.0, "ingress", None, None, None)
+        TokenBucketRateLimiter::new(rate_per_sec, rate_cap, "ingress", None, None, None)
             .expect("rate_limiter"),
     );
     let writer = Arc::new(OutboxWriter::new(None));
@@ -843,7 +864,7 @@ async fn run_http_e2e_server(cfg: &CliArgs) {
             OutboxRelayConfig {
                 batch_size: 50,
                 poll_interval_seconds: 0.05,
-                handler_concurrency: 10,
+                handler_concurrency: relay_conc,
                 ..Default::default()
             },
         )

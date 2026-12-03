@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
 import subprocess
 import time
 import urllib.error
 import urllib.request
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,8 @@ BACKENDS: list[dict[str, Any]] = [
             "ARGUS_PGBOUNCER": "1",
             "ARGUS_SMTP_HOST": "mailpit",
             "ARGUS_SMTP_PORT": "1025",
+            # Dockerfile.python-bench runs uvicorn --workers 2, so per-worker caps below
+            # total 24/12 pool, 64 limiter, 10000/2000 rate limiter, and 10 relay workers.
             "ARGUS_POOL_SIZE": "12",
             "ARGUS_MAX_OVERFLOW": "6",
             "ARGUS_LIMITER_CAP": "32",
@@ -59,7 +63,14 @@ BACKENDS: list[dict[str, Any]] = [
             "--smtp-port",
             "1025",
         ],
-        "env": {},
+        "env": {
+            "ARGUS_POOL_SIZE": "24",
+            "ARGUS_MAX_OVERFLOW": "12",
+            "ARGUS_LIMITER_CAP": "64",
+            "ARGUS_RATE_PER_SEC": "10000",
+            "ARGUS_RATE_CAP": "2000",
+            "ARGUS_RELAY_CONCURRENCY": "10",
+        },
     },
     {
         "name": "rust",
@@ -82,7 +93,14 @@ BACKENDS: list[dict[str, Any]] = [
             "--smtp-port",
             "1025",
         ],
-        "env": {},
+        "env": {
+            "ARGUS_POOL_SIZE": "24",
+            "ARGUS_MAX_OVERFLOW": "12",
+            "ARGUS_LIMITER_CAP": "64",
+            "ARGUS_RATE_PER_SEC": "10000",
+            "ARGUS_RATE_CAP": "2000",
+            "ARGUS_RELAY_CONCURRENCY": "10",
+        },
     },
 ]
 
@@ -179,6 +197,29 @@ def _run_k6_scenario(backend: dict[str, Any], mode: str, extra_env: dict[str, st
     raise RuntimeError(f"Missing K6_SUMMARY_JSON in stdout:\n{proc.stdout}\n{proc.stderr}")
 
 
+def _collect_metadata() -> dict[str, Any]:
+    git_proc = _run(["git", "rev-parse", "HEAD"], check=False)
+    dirty_proc = _run(["git", "status", "--porcelain"], check=False)
+    return {
+        "recorded_at_utc": datetime.now(UTC).isoformat(),
+        "git_commit": git_proc.stdout.strip() if git_proc.returncode == 0 else "unknown",
+        "git_dirty": bool(dirty_proc.stdout.strip()) if dirty_proc.returncode == 0 else None,
+        "host_platform": platform.platform(),
+        "host_machine": platform.machine(),
+        "container_limits": {"cpuset_cpus": "0,1", "cpus": "2.0", "memory": "1024m"},
+        "k6_cpuset_cpus": "2-11",
+        "python_workers": 2,
+        "effective_aggregate_config": {
+            "pool_size": 24,
+            "max_overflow": 12,
+            "limiter_cap": 64,
+            "rate_per_sec": 10000,
+            "rate_cap": 2000,
+            "relay_concurrency": 10,
+        },
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--backends", nargs="*", default=["python", "go", "rust"])
@@ -186,9 +227,10 @@ def main() -> None:
     selected = set(args.backends)
 
     out_path = K6_DIR / "k6_results.json"
-    all_results: dict[str, dict[str, Any]] = {}
+    all_results: dict[str, Any] = {}
     if out_path.exists():
         all_results = dict(json.loads(out_path.read_text(encoding="utf-8")))
+    all_results["_metadata"] = _collect_metadata()
 
     for backend in BACKENDS:
         name = backend["name"]

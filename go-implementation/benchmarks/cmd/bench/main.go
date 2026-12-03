@@ -420,9 +420,34 @@ func runE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHost st
 	}
 }
 
+func envInt(name string, def int) int {
+	if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			return v
+		}
+	}
+	return def
+}
+
+func envFloat(name string, def float64) float64 {
+	if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil {
+			return v
+		}
+	}
+	return def
+}
+
 func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHost string, smtpPort int) {
 	ctx := context.Background()
-	engine := newBenchDB(ctx, dsn, pgbouncer, 24, 12)
+	poolSize := envInt("ARGUS_POOL_SIZE", 24)
+	maxOverflow := envInt("ARGUS_MAX_OVERFLOW", 12)
+	limiterCap := envInt("ARGUS_LIMITER_CAP", 64)
+	ratePerSec := envFloat("ARGUS_RATE_PER_SEC", 10_000.0)
+	rateCap := envFloat("ARGUS_RATE_CAP", 2_000.0)
+	relayConc := envInt("ARGUS_RELAY_CONCURRENCY", 10)
+
+	engine := newBenchDB(ctx, dsn, pgbouncer, poolSize, maxOverflow)
 	defer func() { _ = engine.Stop(context.Background()) }()
 
 	if err := migrations.EnsureCanonicalSchema(ctx, engine); err != nil {
@@ -458,15 +483,15 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 	defer func() { _ = transport.Stop(context.Background()) }()
 
 	waitLimit := 10.0
-	limiter, _ := concurrency.NewConcurrencyLimiter(64, "db-write", &waitLimit, nil, nil)
-	rateLimiter, _ := concurrency.NewTokenBucketRateLimiter(10_000.0, 2_000.0, "ingress", nil, nil, nil)
+	limiter, _ := concurrency.NewConcurrencyLimiter(limiterCap, "db-write", &waitLimit, nil, nil)
+	rateLimiter, _ := concurrency.NewTokenBucketRateLimiter(ratePerSec, rateCap, "ingress", nil, nil, nil)
 	writer := db.NewOutboxWriter(nil)
 	sender, _ := mail.NewMailSender(transport, mail.MailSenderConfig{})
 	mailQueue := mail.NewMailDeliveryQueue(writer, sender, "")
 	relay, err := db.NewOutboxRelay(engine, db.OutboxRelayConfig{
 		BatchSize:           50,
 		PollIntervalSeconds: 0.05,
-		HandlerConcurrency:  10,
+		HandlerConcurrency:  relayConc,
 	})
 	if err != nil {
 		log.Fatal(err)
