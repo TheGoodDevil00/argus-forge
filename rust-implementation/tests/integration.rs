@@ -8,8 +8,9 @@ use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use futures_util::future::join_all;
 use http_body_util::BodyExt;
 use parking_lot::Mutex;
+use rust_decimal::Decimal;
 use serde_json::{Value, json};
-use tokio::sync::Barrier;
+use tokio::sync::{Barrier, Notify};
 use tokio_postgres::types::Type;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -19,12 +20,13 @@ use argus_forge::http_adapter::OrdersApp;
 use argus_forge::testing::FakeClock;
 use argus_forge::{
     ArgusError, CheckpointStore, CursorDirection, CursorValue, DatabaseEngine, DatabaseSettings,
-    DbSession, EmailAddress, EmailMessageData, ErrorCode, HealthStatus, MailDeliveryQueue,
-    MailSender, OrderSpec, OutboxEvent, OutboxHandler, OutboxRelay, OutboxWriter,
-    PostgresCheckpointStore, PostgresIdempotencyStore, PostgresSuppressionStore, SecretStr,
-    SessionOptions, SmtpSettings, SmtpTransport, SuppressionReason, SuppressionStore,
-    bulk_insert_chunks, bulk_upsert_chunks, copy_records_postgres, ensure_canonical_schema,
-    execute_idempotent_tx, paginate_keyset, run_in_tx_with_retry, stream_batches,
+    DbSession, EmailAddress, EmailMessageData, ErrorCode, FixedBackoff, HealthStatus,
+    IdempotencyExecutor, IsolationLevel, Lifecycle, MailDeliveryQueue, MailSender, OrderSpec,
+    OutboxEvent, OutboxHandler, OutboxRelay, OutboxStatus, OutboxWriter, PostgresCheckpointStore,
+    PostgresIdempotencyStore, PostgresSuppressionStore, SecretStr, SessionOptions, SmtpSettings,
+    SmtpTransport, SuppressionReason, SuppressionStore, bulk_insert_chunks, bulk_upsert_chunks,
+    copy_records_postgres, ensure_canonical_schema, execute_idempotent_tx, paginate_keyset,
+    run_in_tx_with_retry, stream_batches,
 };
 
 fn integration_enabled() -> bool {
@@ -220,7 +222,97 @@ async fn integration_postgres_idempotency_and_tx() {
         .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get::<_, String>(0), "alpha");
+
+    // Verify execute_typed returns exact affected row count (works under PgBouncer too).
+    let updated_one = tx
+        .execute_typed(
+            "UPDATE it_rs_idem_items SET label = $1 WHERE label = $2",
+            &[(&"alpha", Type::VARCHAR), (&"alpha", Type::VARCHAR)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated_one, 1);
+    let updated_none = tx
+        .execute_typed(
+            "UPDATE it_rs_idem_items SET label = $1 WHERE label = $2",
+            &[(&"alpha", Type::VARCHAR), (&"nonexistent", Type::VARCHAR)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated_none, 0);
     tx.commit().await.unwrap();
+
+    // Non-default isolation levels (Serializable / RepeatableRead).
+    {
+        let mut s_iso = DbSession::acquire(&engine).await.unwrap();
+        let tx_iso = s_iso
+            .begin(
+                SessionOptions {
+                    isolation_level: Some(IsolationLevel::Serializable),
+                    read_only: true,
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        let r = tx_iso
+            .query_one_typed("SELECT COUNT(*) FROM it_rs_idem_items", &[])
+            .await
+            .unwrap();
+        assert_eq!(r.get::<_, i64>(0), 1);
+        tx_iso.commit().await.unwrap();
+    }
+    let rr_out = execute_idempotent_tx(
+        &engine,
+        "rs-tx-rr",
+        &json!({"iso": "rr"}),
+        None,
+        Some(IsolationLevel::RepeatableRead),
+        None,
+        None,
+        |db_tx| {
+            Box::pin(async move {
+                let row = db_tx
+                    .query_one_typed("SELECT COUNT(*) FROM it_rs_idem_items", &[])
+                    .await?;
+                Ok(json!({"count": row.get::<_, i64>(0)}))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(rr_out, json!({"count": 1}));
+
+    // Flagship cross-module composition: IdempotencyExecutor + Arc<PostgresIdempotencyStore> directly.
+    let pg_store = Arc::new(PostgresIdempotencyStore::new(engine.clone(), None));
+    let exec_pg = IdempotencyExecutor::new(pg_store, Some(60.0), None).unwrap();
+    let ext_calls = Arc::new(AtomicUsize::new(0));
+    let ec1 = ext_calls.clone();
+    let ex1 = exec_pg
+        .execute("rs-exec-pg-1", &json!({"v": 1}), || {
+            let ec = ec1.clone();
+            async move {
+                ec.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({"ext": 1}))
+            }
+        })
+        .await
+        .unwrap();
+    let ec2 = ext_calls.clone();
+    let ex2 = exec_pg
+        .execute("rs-exec-pg-1", &json!({"v": 1}), || {
+            let ec = ec2.clone();
+            async move {
+                ec.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({"ext": 2}))
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(ex1, json!({"ext": 1}));
+    assert_eq!(ex2, json!({"ext": 1}));
+    assert_eq!(ext_calls.load(Ordering::SeqCst), 1);
+
     engine.stop_engine().await.unwrap();
 }
 
@@ -383,7 +475,168 @@ async fn integration_outbox_skip_locked_and_checkpoints() {
     cp_store.clear("rs-job").await.unwrap();
     assert!(cp_store.load("rs-job").await.unwrap().is_none());
 
+    // Lease expiry recovery, zombie claim_version CAS rejection, backoff retry, DEAD_LETTER, and failure health check.
+    {
+        let mut sess = DbSession::acquire(&engine).await.unwrap();
+        let tx = sess.begin(SessionOptions::default(), true).await.unwrap();
+        tx.batch_execute("TRUNCATE TABLE argus_outbox_events RESTART IDENTITY;")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let lclock = Arc::new(FakeClock::new(
+        0.0,
+        Some(Utc.timestamp_opt(1_700_000_000, 0).unwrap()),
+        false,
+    ));
+    let lwriter = OutboxWriter::new(Some(lclock.clone()));
+    let event_id = {
+        let mut sess = DbSession::acquire(&engine).await.unwrap();
+        let tx = sess.begin(SessionOptions::default(), true).await.unwrap();
+        let id = lwriter
+            .enqueue(&tx, "rs.lifecycle", &json!({"order": 77}), 2, None, None)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        id
+    };
+
+    struct ZombieHandler {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+    #[async_trait::async_trait]
+    impl OutboxHandler for ZombieHandler {
+        async fn handle(&self, _event: OutboxEvent) -> argus_forge::ArgusResult<()> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            Ok(())
+        }
+    }
+
+    struct FailHandler {
+        attempts: Arc<AtomicUsize>,
+    }
+    #[async_trait::async_trait]
+    impl OutboxHandler for FailHandler {
+        async fn handle(&self, _event: OutboxEvent) -> argus_forge::ArgusResult<()> {
+            let n = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            Err(ArgusError::external_dependency(format!("boom-{n}")))
+        }
+    }
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let relay_zombie = Arc::new(
+        OutboxRelay::new(
+            engine.clone(),
+            OutboxRelayConfig {
+                name: "rs-zombie".to_owned(),
+                batch_size: 1,
+                lease_seconds: 2.0,
+                backoff: Some(Arc::new(FixedBackoff::new(5.0).unwrap())),
+                clock: Some(lclock.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    relay_zombie
+        .register_handler(
+            "rs.lifecycle",
+            Arc::new(ZombieHandler {
+                entered: entered.clone(),
+                release: release.clone(),
+            }),
+        )
+        .unwrap();
+
+    let z_task = tokio::spawn({
+        let rz = relay_zombie.clone();
+        async move { rz.process_once().await }
+    });
+    entered.notified().await;
+
+    // Advance past 2s lease so relay_fresh reclaims and increments claim_version.
+    lclock.advance(3.0);
+    let fail_attempts = Arc::new(AtomicUsize::new(0));
+    let relay_fresh = OutboxRelay::new(
+        engine.clone(),
+        OutboxRelayConfig {
+            name: "rs-fresh".to_owned(),
+            batch_size: 1,
+            lease_seconds: 2.0,
+            poll_interval_seconds: 0.02,
+            backoff: Some(Arc::new(FixedBackoff::new(5.0).unwrap())),
+            clock: Some(lclock.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    relay_fresh
+        .register_handler(
+            "rs.lifecycle",
+            Arc::new(FailHandler {
+                attempts: fail_attempts.clone(),
+            }),
+        )
+        .unwrap();
+
+    assert_eq!(relay_fresh.process_once().await.unwrap(), 1);
+    release.notify_one();
+    let _ = z_task.await.unwrap();
+
+    // During backoff (<5s), nothing is claimed; verify attempt=1, PENDING, claim_version=2.
+    {
+        let mut sess = DbSession::acquire(&engine).await.unwrap();
+        let tx = sess.begin(SessionOptions::default(), true).await.unwrap();
+        let r = tx
+            .query_one_typed(
+                "SELECT status, attempts, claim_version FROM argus_outbox_events WHERE id = $1",
+                &[(&event_id, Type::INT8)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.get::<_, String>(0), OutboxStatus::Pending.as_str());
+        assert_eq!(r.get::<_, i32>(1), 1);
+        assert_eq!(r.get::<_, i32>(2), 2);
+        tx.commit().await.unwrap();
+    }
+    lclock.advance(2.0);
+    assert_eq!(relay_fresh.process_once().await.unwrap(), 0);
+
+    // After backoff, attempt 2 fails and transitions to DEAD_LETTER.
+    lclock.advance(4.0);
+    assert_eq!(relay_fresh.process_once().await.unwrap(), 1);
+    {
+        let mut sess = DbSession::acquire(&engine).await.unwrap();
+        let tx = sess.begin(SessionOptions::default(), true).await.unwrap();
+        let r = tx
+            .query_one_typed(
+                "SELECT status, attempts, last_error FROM argus_outbox_events WHERE id = $1",
+                &[(&event_id, Type::INT8)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.get::<_, String>(0), OutboxStatus::DeadLetter.as_str());
+        assert_eq!(r.get::<_, i32>(1), 2);
+        assert!(r.get::<_, String>(2).contains("boom-2"));
+        tx.commit().await.unwrap();
+    }
+
+    // Verify OutboxRelay health_check detects continuous poll failures when DB engine is stopped.
+    relay_fresh.start().await.unwrap();
     engine.stop_engine().await.unwrap();
+    let mut saw_unhealthy = false;
+    for _ in 0..30 {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        if relay_fresh.health_check().await.status == HealthStatus::Unhealthy {
+            saw_unhealthy = true;
+            break;
+        }
+    }
+    assert!(saw_unhealthy, "expected OutboxRelay health_check to report Unhealthy on DB errors");
+    relay_fresh.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -577,6 +830,77 @@ async fn integration_bulk_copy_upsert_streaming_and_keyset_pagination() {
         .collect::<Vec<_>>();
     expected.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     assert_eq!(collected, expected);
+
+    // Decimal keyset pagination against a live NUMERIC(12,2) column (both uniform DESC and mixed order).
+    {
+        let mut sess = DbSession::acquire(&engine).await.unwrap();
+        let tx = sess.begin(SessionOptions::default(), true).await.unwrap();
+        tx.batch_execute(
+            "CREATE TABLE IF NOT EXISTS it_rs_decimal_items (
+                id INTEGER PRIMARY KEY,
+                price NUMERIC(12, 2) NOT NULL
+            );
+            TRUNCATE TABLE it_rs_decimal_items;
+            INSERT INTO it_rs_decimal_items (id, price) VALUES
+                (1, 10.50),
+                (2, 25.00),
+                (3, 25.00),
+                (4, 99.95),
+                (5, 5.25);",
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let mut dec_collected: Vec<(Decimal, i32)> = Vec::new();
+    let mut dec_cursor: Option<String> = None;
+    loop {
+        let mut sess = DbSession::acquire(&engine).await.unwrap();
+        let tx = sess
+            .begin(
+                SessionOptions {
+                    isolation_level: None,
+                    read_only: true,
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        let page = paginate_keyset(
+            &tx,
+            "SELECT price::text AS price_text, id FROM it_rs_decimal_items",
+            None,
+            &[],
+            &[
+                OrderSpec::new("price", CursorDirection::Desc),
+                OrderSpec::new("id", CursorDirection::Asc),
+            ],
+            dec_cursor.as_deref(),
+            2,
+            |row| {
+                let p: Decimal = row.get::<_, String>(0).parse().unwrap();
+                Ok((p, row.get::<_, i32>(1)))
+            },
+            |item| vec![CursorValue::Decimal(item.0), CursorValue::Int(i64::from(item.1))],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        dec_collected.extend(page.items);
+        if !page.has_more {
+            break;
+        }
+        dec_cursor = page.next_cursor;
+    }
+    let expected_dec = vec![
+        ("99.95".parse::<Decimal>().unwrap(), 4),
+        ("25.00".parse::<Decimal>().unwrap(), 2),
+        ("25.00".parse::<Decimal>().unwrap(), 3),
+        ("10.50".parse::<Decimal>().unwrap(), 1),
+        ("5.25".parse::<Decimal>().unwrap(), 5),
+    ];
+    assert_eq!(dec_collected, expected_dec);
 
     engine.stop_engine().await.unwrap();
 }

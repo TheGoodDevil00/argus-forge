@@ -734,3 +734,37 @@ async fn db_and_smtp_tls_cert_validation_errors_surface_loudly() {
     let smtp_err = smtp.start_transport().await.unwrap_err();
     assert_eq!(smtp_err.code, ErrorCode::Configuration);
 }
+
+#[tokio::test]
+async fn rate_limiter_bounded_keys_and_ttl_validation() {
+    use argus_forge::{
+        IdempotencyStore, InMemoryIdempotencyStore, RateLimiter, TokenBucketRateLimiter,
+    };
+
+    // Repeated access on a hot bounded key set must not grow unbounded or fail eviction.
+    let clk = Arc::new(FakeClock::new(0.0, None, false));
+    let rl = TokenBucketRateLimiter::new(
+        1000.0,
+        10.0,
+        "hot-lru",
+        Some(2),
+        Some(clk.clone()),
+        None,
+    )
+    .unwrap();
+    for _ in 0..1500 {
+        clk.advance(0.01);
+        let d1 = rl.allow("hot-a", 0.01).await.unwrap();
+        let d2 = rl.allow("hot-b", 0.01).await.unwrap();
+        assert!(d1.allowed && d2.allowed);
+    }
+    let d3 = rl.allow("cold-c", 1.0).await.unwrap();
+    assert!(d3.allowed);
+
+    // Zero or negative TTL must fail loudly instead of silently coercing.
+    let mem_store = Arc::new(InMemoryIdempotencyStore::new(None, Some(clk)).unwrap());
+    let exec = IdempotencyExecutor::new(mem_store.clone(), Some(0.0), None);
+    assert!(exec.is_err());
+    let err = mem_store.try_acquire("k", "h", 0.0).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Configuration);
+}
