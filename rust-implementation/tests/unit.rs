@@ -689,3 +689,48 @@ async fn mail_mime_templates_suppression_and_sender() {
     assert_eq!(nf_json["error"], "Not found");
     let _ = Utc::now();
 }
+
+#[tokio::test]
+async fn pipeline_aborts_blocked_producer_immediately_on_stage_error() {
+    // Producer emits items forever; stage 2 fails on the very first item while upstream
+    // is blocked on buffer_size=1. Must return Err immediately rather than deadlocking.
+    let endless = stream::unfold(0_i32, |n| async move {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        Some((n, n + 1))
+    });
+    let pipeline = PipelineBuilder::<i32>::new(1)
+        .unwrap()
+        .map_stage(1, |x| async move { Ok(x + 1) })
+        .unwrap()
+        .map_stage(1, |_x| async move {
+            Err::<i32, _>(ArgusError::external_dependency("stage 2 exploded"))
+        })
+        .unwrap();
+
+    let res = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        pipeline.run::<_, fn(i32) -> std::future::Ready<argus_forge::ArgusResult<()>>, _>(
+            endless, None,
+        ),
+    )
+    .await
+    .expect("pipeline must abort without deadlocking");
+    assert_eq!(res.unwrap_err().code, ErrorCode::ExternalDependency);
+}
+
+#[tokio::test]
+async fn db_and_smtp_tls_cert_validation_errors_surface_loudly() {
+    let mut db_cfg = DatabaseSettings::new(SecretStr::new(
+        "postgresql://argus:argus@localhost:5432/argus_forge",
+    ));
+    db_cfg.ssl_root_cert = Some("nonexistent-ca-cert-file.pem".to_owned());
+    let db_eng = DatabaseEngine::new(db_cfg, "tls-test", None, None, None).unwrap();
+    let db_err = db_eng.start_engine().await.unwrap_err();
+    assert_eq!(db_err.code, ErrorCode::Configuration);
+
+    let mut smtp_cfg = argus_forge::SmtpSettings::new("localhost", 587);
+    smtp_cfg.ca_file = Some("nonexistent-smtp-ca.pem".to_owned());
+    let smtp = argus_forge::SmtpTransport::new(smtp_cfg, "tls-smtp", None, None).unwrap();
+    let smtp_err = smtp.start_transport().await.unwrap_err();
+    assert_eq!(smtp_err.code, ErrorCode::Configuration);
+}

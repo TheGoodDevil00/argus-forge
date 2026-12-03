@@ -392,6 +392,25 @@ type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
+func sanitizeColumnRef(col string) (string, error) {
+	trimmed := strings.TrimSpace(col)
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+		return "", core.ConfigurationError("Pagination column reference must be non-empty", nil)
+	}
+	parts := strings.Split(trimmed, ".")
+	if len(parts) > 3 {
+		return "", core.ConfigurationError(fmt.Sprintf("Invalid pagination column reference %q", col), nil)
+	}
+	quoted := make([]string, len(parts))
+	for i, part := range parts {
+		if part == "" || strings.ContainsAny(part, " \t\r\n;()'\"-*/\\") {
+			return "", core.ConfigurationError(fmt.Sprintf("Invalid pagination column identifier %q", col), nil)
+		}
+		quoted[i] = pgx.Identifier{part}.Sanitize()
+	}
+	return strings.Join(quoted, "."), nil
+}
+
 // PaginateKeyset executes keyset seek pagination using limit+1 lookahead and typed cursors.
 func PaginateKeyset[T any](
 	ctx context.Context,
@@ -419,13 +438,17 @@ func PaginateKeyset[T any](
 	dirs := make([]CursorDirection, len(orderSpecs))
 	orderClauses := make([]string, len(orderSpecs))
 	for i, s := range orderSpecs {
+		safeCol, colErr := sanitizeColumnRef(s.Column)
+		if colErr != nil {
+			return zero, colErr
+		}
 		dir := s.Direction
 		if dir == "" {
 			dir = defaultDirection
 		}
-		specs[i] = OrderSpec{Column: s.Column, Direction: dir}
+		specs[i] = OrderSpec{Column: safeCol, Direction: dir}
 		dirs[i] = dir
-		orderClauses[i] = fmt.Sprintf("%s %s", s.Column, strings.ToUpper(string(dir)))
+		orderClauses[i] = fmt.Sprintf("%s %s", safeCol, strings.ToUpper(string(dir)))
 	}
 
 	args := append([]any(nil), query.Args...)

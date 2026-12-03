@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -487,6 +488,15 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 		_, _ = w.Write(raw)
 	}
 
+	writeArgusError := func(w http.ResponseWriter, err error) {
+		var ae *core.ArgusError
+		if errors.As(err, &ae) {
+			writeJSON(w, core.HTTPStatusForError(err), ae.ToMap())
+			return
+		}
+		writeJSON(w, core.HTTPStatusForError(err), map[string]any{"error": err.Error()})
+	}
+
 	type orderReq struct {
 		SKU       string `json:"sku"`
 		SendEmail bool   `json:"send_email"`
@@ -532,7 +542,7 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 		w.Header().Set("X-Request-Id", op.CorrelationID)
 
 		if _, rlErr := rateLimiter.Acquire(opCtx, "ingress", 1.0, true, nil); rlErr != nil {
-			writeJSON(w, core.HTTPStatusForError(rlErr), map[string]any{"error": rlErr.Error()})
+			writeArgusError(w, rlErr)
 			return
 		}
 		out, execErr := concurrency.RunLimited(opCtx, limiter, nil, func(lCtx context.Context) (map[string]any, error) {
@@ -567,7 +577,7 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 			)
 		})
 		if execErr != nil {
-			writeJSON(w, core.HTTPStatusForError(execErr), map[string]any{"error": execErr.Error()})
+			writeArgusError(w, execErr)
 			return
 		}
 		writeJSON(w, http.StatusCreated, out)

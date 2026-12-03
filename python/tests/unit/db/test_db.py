@@ -13,7 +13,7 @@ from argus_forge.db.bulk import _effective_chunk_size
 from argus_forge.db.engine import DatabaseSettings, create_engine_and_session_factory
 from argus_forge.db.idempotency import _serialize_response_json
 from argus_forge.db.locking import advisory_lock_id, advisory_session_lock, for_update
-from argus_forge.db.outbox import OutboxEvent, OutboxRelay, OutboxStatus
+from argus_forge.db.outbox import OutboxEvent, OutboxRelay, OutboxStatus, OutboxWriter
 from argus_forge.db.pagination import (
     CursorDirection,
     OrderSpec,
@@ -239,3 +239,13 @@ def test_postgres_idempotency_strict_json_response_serialization() -> None:
         _serialize_response_json({"bad": {1, 2}})
     with pytest.raises(ConfigurationError):
         _serialize_response_json({"bad": float("nan")})
+
+
+async def test_outbox_writer_rejects_nan_payload() -> None:
+    class DummySession:
+        async def execute(self, stmt) -> None:  # type: ignore[no-untyped-def]
+            raise AssertionError("execute must not run for invalid payload")
+
+    writer = OutboxWriter()
+    with pytest.raises(ConfigurationError):
+        await writer.enqueue(DummySession(), topic="orders", payload={"bad": float("nan")})  # type: ignore[arg-type]

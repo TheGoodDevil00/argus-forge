@@ -22,3 +22,11 @@ CREATE INDEX IF NOT EXISTS ix_argus_outbox_pending_avail
 CREATE INDEX IF NOT EXISTS ix_argus_outbox_processing_lease
     ON argus_outbox_events (lease_until, id)
     WHERE status = 'PROCESSING';
+
+CREATE INDEX IF NOT EXISTS ix_argus_outbox_sent_at
+    ON argus_outbox_events (sent_at)
+    WHERE status = 'SENT';
+
+CREATE INDEX IF NOT EXISTS ix_argus_outbox_dead_letter
+    ON argus_outbox_events (created_at, id)
+    WHERE status = 'DEAD_LETTER';

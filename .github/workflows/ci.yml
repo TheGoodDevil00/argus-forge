@@ -28,6 +28,39 @@ jobs:
       - name: Unit, conformance, and stress tests
         run: uv run pytest tests/unit tests/conformance tests/stress
 
+  go-quality:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go-implementation
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go-implementation/go.mod
+      - name: Go vet
+        run: go vet ./...
+      - name: Unit, conformance, and stress tests (-race)
+        run: go test -race ./tests/unit ./tests/conformance ./tests/stress
+
+  rust-quality:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust-implementation
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-implementation
+      - name: Clippy (-D warnings)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Unit, conformance, architecture, and stress tests
+        run: cargo test --tests
+
   integration:
     runs-on: ubuntu-latest
     services:
@@ -62,25 +95,32 @@ jobs:
         ports:
           - 1025:1025
           - 8025:8025
-    defaults:
-      run:
-        working-directory: python
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install dependencies
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go-implementation/go.mod
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-implementation
+      - name: Install Python dependencies
+        working-directory: python
         run: uv sync --extra dev
-      - name: Integration tests (direct Postgres + Mailpit)
+      - name: Python integration tests (direct Postgres + Mailpit)
+        working-directory: python
         env:
           ARGUS_RUN_INTEGRATION: "1"
           ARGUS_TEST_DB_DSN: postgresql+asyncpg://argus:argus@localhost:5432/argus_forge
           ARGUS_TEST_SMTP_HOST: localhost
           ARGUS_TEST_SMTP_PORT: "1025"
         run: uv run pytest tests/integration
-      - name: Integration tests (PgBouncer transaction pooling)
+      - name: Python integration tests (PgBouncer transaction pooling)
+        working-directory: python
         env:
           ARGUS_RUN_INTEGRATION: "1"
           ARGUS_TEST_DB_DSN: postgresql+asyncpg://argus:argus@localhost:6432/argus_forge
@@ -88,3 +128,37 @@ jobs:
           ARGUS_TEST_SMTP_HOST: localhost
           ARGUS_TEST_SMTP_PORT: "1025"
         run: uv run pytest tests/integration/test_keyset_pagination.py tests/integration/test_outbox_skip_locked.py tests/integration/test_pg_idempotency.py
+      - name: Go integration tests (direct Postgres + Mailpit)
+        working-directory: go-implementation
+        env:
+          ARGUS_RUN_INTEGRATION: "1"
+          ARGUS_TEST_DB_DSN: postgresql://argus:argus@localhost:5432/argus_forge
+          ARGUS_TEST_SMTP_HOST: localhost
+          ARGUS_TEST_SMTP_PORT: "1025"
+        run: go test -race ./tests/integration -count=1
+      - name: Go integration tests (PgBouncer transaction pooling)
+        working-directory: go-implementation
+        env:
+          ARGUS_RUN_INTEGRATION: "1"
+          ARGUS_TEST_DB_DSN: postgresql://argus:argus@localhost:6432/argus_forge
+          ARGUS_TEST_PGBOUNCER: "1"
+          ARGUS_TEST_SMTP_HOST: localhost
+          ARGUS_TEST_SMTP_PORT: "1025"
+        run: go test -race ./tests/integration -count=1
+      - name: Rust integration tests (direct Postgres + Mailpit)
+        working-directory: rust-implementation
+        env:
+          ARGUS_RUN_INTEGRATION: "1"
+          ARGUS_DB_DSN: postgresql://argus:argus@localhost:5432/argus_forge
+          ARGUS_SMTP_HOST: localhost
+          ARGUS_SMTP_PORT: "1025"
+        run: cargo test --test integration -- --ignored --test-threads=1
+      - name: Rust integration tests (PgBouncer transaction pooling)
+        working-directory: rust-implementation
+        env:
+          ARGUS_RUN_INTEGRATION: "1"
+          ARGUS_DB_DSN: postgresql://argus:argus@localhost:6432/argus_forge
+          ARGUS_TEST_PGBOUNCER: "1"
+          ARGUS_SMTP_HOST: localhost
+          ARGUS_SMTP_PORT: "1025"
+        run: cargo test --test integration -- --ignored --test-threads=1

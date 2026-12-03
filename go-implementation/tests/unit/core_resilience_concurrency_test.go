@@ -185,3 +185,63 @@ func TestRetryAndTimeoutAndSingleFlightAndIdempotency(t *testing.T) {
 		t.Fatalf("expected IdempotencyConflictError, got %v", errConflict)
 	}
 }
+
+func TestSingleFlightFollowerIsolationAndOrphanCancel(t *testing.T) {
+	sf := concurrency.NewSingleFlight("sf-iso", nil)
+	started := make(chan struct{})
+	canceledCh := make(chan struct{})
+	gate := make(chan struct{})
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	ctx2 := context.Background()
+
+	res1Ch := make(chan error, 1)
+	res2Ch := make(chan int, 1)
+
+	go func() {
+		_, err := concurrency.CallSingleFlight(ctx1, sf, "k-iso", func(c context.Context) (int, error) {
+			close(started)
+			<-gate
+			return 7, nil
+		})
+		res1Ch <- err
+	}()
+	<-started
+	go func() {
+		v, err := concurrency.CallSingleFlight(ctx2, sf, "k-iso", func(context.Context) (int, error) {
+			return 99, nil
+		})
+		if err == nil {
+			res2Ch <- v
+		}
+	}()
+
+	time.Sleep(15 * time.Millisecond)
+	cancel1()
+	if err := <-res1Ch; !core.HasCode(err, core.CodeCanceled) {
+		t.Fatalf("expected CANCELED for caller1, got %v", err)
+	}
+	close(gate)
+	if v := <-res2Ch; v != 7 {
+		t.Fatalf("expected follower2 to still receive leader value 7, got %d", v)
+	}
+
+	// Orphan cancellation: when sole caller cancels, leader context must be canceled.
+	ctxOrphan, cancelOrphan := context.WithCancel(context.Background())
+	started2 := make(chan struct{})
+	go func() {
+		_, _ = concurrency.CallSingleFlight(ctxOrphan, sf, "k-orphan", func(c context.Context) (int, error) {
+			close(started2)
+			<-c.Done()
+			close(canceledCh)
+			return 0, c.Err()
+		})
+	}()
+	<-started2
+	cancelOrphan()
+	select {
+	case <-canceledCh:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("expected orphaned SingleFlight leader to be canceled")
+	}
+}

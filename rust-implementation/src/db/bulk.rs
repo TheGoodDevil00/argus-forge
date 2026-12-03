@@ -6,6 +6,7 @@ use tokio_postgres::types::{ToSql, Type};
 
 use crate::core::errors::{ArgusError, ArgusResult};
 
+use super::quote_pg_ident;
 use super::session::{DbTx, map_pg_error};
 
 const PG_MAX_BIND_PARAMS: usize = 32_767;
@@ -36,11 +37,16 @@ pub async fn bulk_insert_chunks(
         return Ok(0);
     }
     let eff = effective_chunk_size(chunk_size, columns.len())?;
-    let cols_sql = columns.join(", ");
+    let quoted_table = quote_pg_ident(table)?;
+    let quoted_cols: Vec<String> = columns
+        .iter()
+        .map(|c| quote_pg_ident(c))
+        .collect::<ArgusResult<_>>()?;
+    let cols_sql = quoted_cols.join(", ");
     let mut total = 0usize;
 
     for chunk in rows.chunks(eff) {
-        let mut sql = format!("INSERT INTO {table} ({cols_sql}) VALUES ");
+        let mut sql = format!("INSERT INTO {quoted_table} ({cols_sql}) VALUES ");
         let mut params: Vec<(&(dyn ToSql + Sync), Type)> =
             Vec::with_capacity(chunk.len() * columns.len());
         let mut p_idx = 1usize;
@@ -96,12 +102,25 @@ pub async fn bulk_upsert_chunks(
     }
 
     let eff = effective_chunk_size(chunk_size, columns.len())?;
-    let cols_sql = columns.join(", ");
-    let conflict_sql = conflict_columns.join(", ");
+    let quoted_table = quote_pg_ident(table)?;
+    let quoted_cols: Vec<String> = columns
+        .iter()
+        .map(|c| quote_pg_ident(c))
+        .collect::<ArgusResult<_>>()?;
+    let cols_sql = quoted_cols.join(", ");
+    let quoted_conflicts: Vec<String> = conflict_columns
+        .iter()
+        .map(|c| quote_pg_ident(c))
+        .collect::<ArgusResult<_>>()?;
+    let conflict_sql = quoted_conflicts.join(", ");
+    let quoted_updates: Vec<String> = update_columns
+        .iter()
+        .map(|c| quote_pg_ident(c))
+        .collect::<ArgusResult<_>>()?;
     let mut total = 0usize;
 
     for chunk in rows.chunks(eff) {
-        let mut sql = format!("INSERT INTO {table} ({cols_sql}) VALUES ");
+        let mut sql = format!("INSERT INTO {quoted_table} ({cols_sql}) VALUES ");
         let mut params: Vec<(&(dyn ToSql + Sync), Type)> =
             Vec::with_capacity(chunk.len() * columns.len());
         let mut p_idx = 1usize;
@@ -125,10 +144,10 @@ pub async fn bulk_upsert_chunks(
             sql.push(')');
         }
 
-        if update_columns.is_empty() {
+        if quoted_updates.is_empty() {
             let _ = write!(sql, " ON CONFLICT ({conflict_sql}) DO NOTHING");
         } else {
-            let updates: Vec<String> = update_columns
+            let updates: Vec<String> = quoted_updates
                 .iter()
                 .map(|c| format!("{c} = EXCLUDED.{c}"))
                 .collect();
@@ -159,13 +178,18 @@ pub async fn copy_records_postgres(
             "columns and types must be non-empty and equal length for COPY",
         ));
     }
+    let quoted_table = quote_pg_ident(table_name)?;
     let qualified = match schema_name {
-        Some(s) if !s.is_empty() => format!("{s}.{table_name}"),
-        _ => table_name.to_owned(),
+        Some(s) if !s.is_empty() => format!("{}.{quoted_table}", quote_pg_ident(s)?),
+        _ => quoted_table,
     };
+    let quoted_cols: Vec<String> = columns
+        .iter()
+        .map(|c| quote_pg_ident(c))
+        .collect::<ArgusResult<_>>()?;
     let stmt = format!(
         "COPY {qualified} ({}) FROM STDIN (FORMAT BINARY)",
-        columns.join(", ")
+        quoted_cols.join(", ")
     );
     let sink = tx.tx.copy_in(&stmt).await.map_err(map_pg_error)?;
     let mut writer = pin!(BinaryCopyInWriter::new(sink, types));

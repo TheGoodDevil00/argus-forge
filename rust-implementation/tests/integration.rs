@@ -73,6 +73,7 @@ async fn make_engine(use_null_pool: Option<bool>) -> Arc<DatabaseEngine> {
 }
 
 #[tokio::test]
+#[ignore = "Requires ARGUS_RUN_INTEGRATION=1 and deploy/docker-compose.yml"]
 async fn integration_postgres_idempotency_and_tx() {
     if !integration_enabled() {
         return;
@@ -224,6 +225,7 @@ async fn integration_postgres_idempotency_and_tx() {
 }
 
 #[tokio::test]
+#[ignore = "Requires ARGUS_RUN_INTEGRATION=1 and deploy/docker-compose.yml"]
 async fn integration_tx_retry_deadlock_recovery() {
     if !integration_enabled() {
         return;
@@ -309,6 +311,7 @@ impl OutboxHandler for CollectingOutboxHandler {
 }
 
 #[tokio::test]
+#[ignore = "Requires ARGUS_RUN_INTEGRATION=1 and deploy/docker-compose.yml"]
 async fn integration_outbox_skip_locked_and_checkpoints() {
     if !integration_enabled() {
         return;
@@ -384,6 +387,7 @@ async fn integration_outbox_skip_locked_and_checkpoints() {
 }
 
 #[tokio::test]
+#[ignore = "Requires ARGUS_RUN_INTEGRATION=1 and deploy/docker-compose.yml"]
 async fn integration_bulk_copy_upsert_streaming_and_keyset_pagination() {
     if !integration_enabled() {
         return;
@@ -578,6 +582,7 @@ async fn integration_bulk_copy_upsert_streaming_and_keyset_pagination() {
 }
 
 #[tokio::test]
+#[ignore = "Requires ARGUS_RUN_INTEGRATION=1 and deploy/docker-compose.yml"]
 async fn integration_smtp_mailpit_suppression_and_http_adapter() {
     if !integration_enabled() {
         return;

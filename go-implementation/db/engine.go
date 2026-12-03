@@ -55,17 +55,11 @@ func (s *DatabaseSettings) Validate() error {
 	if !s.DSN.IsSet() {
 		return core.ConfigurationError("Database DSN must be non-empty", nil)
 	}
-	if s.PoolSize == 0 {
-		s.PoolSize = 10
-	}
 	if s.PoolSize < 1 {
 		return core.ConfigurationError("pool_size must be >= 1", map[string]any{"pool_size": s.PoolSize})
 	}
 	if s.MaxOverflow < 0 {
 		return core.ConfigurationError("max_overflow must be >= 0", map[string]any{"max_overflow": s.MaxOverflow})
-	}
-	if s.PoolTimeoutSeconds == 0 {
-		s.PoolTimeoutSeconds = 10.0
 	}
 	if math.IsNaN(s.PoolTimeoutSeconds) || math.IsInf(s.PoolTimeoutSeconds, 0) || s.PoolTimeoutSeconds <= 0 {
 		return core.ConfigurationError("pool_timeout_seconds must be a finite number > 0", map[string]any{

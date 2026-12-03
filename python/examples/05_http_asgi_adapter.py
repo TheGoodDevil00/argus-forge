@@ -94,8 +94,15 @@ class OrdersApp:
                 if not idem_key:
                     await self._send_json(send, 400, {"error": "Missing Idempotency-Key header"})
                     return
-                payload = json.loads(body)
-                sku = str(payload["sku"])
+                try:
+                    payload = json.loads(body)
+                except Exception:
+                    await self._send_json(send, 400, {"error": "Invalid JSON body"})
+                    return
+                if not isinstance(payload, dict) or not isinstance(payload.get("sku"), str) or not payload["sku"]:
+                    await self._send_json(send, 400, {"error": "Missing or invalid sku"})
+                    return
+                sku = payload["sku"]
                 try:
                     async def _create_order(session: Any) -> dict[str, Any]:
                         order_id = (

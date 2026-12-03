@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::core::errors::{ArgusError, ArgusResult};
 
+use super::quote_pg_column_ref;
 use super::session::DbTx;
 
 const CURSOR_VERSION: i64 = 1;
@@ -434,7 +435,11 @@ where
         ));
     }
 
-    let columns: Vec<&str> = order_specs.iter().map(|s| s.column.as_str()).collect();
+    let columns: Vec<String> = order_specs
+        .iter()
+        .map(|s| quote_pg_column_ref(&s.column))
+        .collect::<ArgusResult<_>>()?;
+    let column_refs: Vec<&str> = columns.iter().map(String::as_str).collect();
     let directions: Vec<CursorDirection> = order_specs.iter().map(|s| s.direction).collect();
 
     let mut where_parts: Vec<String> = Vec::new();
@@ -477,7 +482,7 @@ where
         }
 
         let (seek_sql, seek_params) = build_lexicographic_seek(
-            &columns,
+            &column_refs,
             &decoded.values,
             &directions,
             base_params.len() + 1,
@@ -486,9 +491,10 @@ where
         owned_params = seek_params;
     }
 
-    let order_by: Vec<String> = order_specs
+    let order_by: Vec<String> = column_refs
         .iter()
-        .map(|s| format!("{} {}", s.column, s.direction.as_str().to_ascii_uppercase()))
+        .zip(directions.iter())
+        .map(|(col, dir)| format!("{col} {}", dir.as_str().to_ascii_uppercase()))
         .collect();
     let limit_param_idx = base_params.len() + owned_params.len() + 1;
     let fetch_limit = limit + 1;

@@ -2,8 +2,10 @@ package unit_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheGoodDevil00/argus-forge/go/core"
 	"github.com/TheGoodDevil00/argus-forge/go/data"
@@ -110,5 +112,70 @@ func TestMailBuilderTemplatesSuppressionAndSender(t *testing.T) {
 	lock2, _ := db.AdvisoryLockID("argus:alembic:migrations")
 	if lock1 != lock2 {
 		t.Fatalf("AdvisoryLockID non-deterministic")
+	}
+}
+
+func TestGoStrictZeroValueValidationAndPipelineAbort(t *testing.T) {
+	badDB := db.DefaultDatabaseSettings(core.NewSecretStr("postgresql://u:p@localhost:5432/db"))
+	badDB.PoolSize = 0
+	if err := badDB.Validate(); !core.HasCode(err, core.CodeConfiguration) {
+		t.Fatalf("expected ConfigurationError for PoolSize=0, got %v", err)
+	}
+	badDB2 := db.DefaultDatabaseSettings(core.NewSecretStr("postgresql://u:p@localhost:5432/db"))
+	badDB2.PoolTimeoutSeconds = 0
+	if err := badDB2.Validate(); !core.HasCode(err, core.CodeConfiguration) {
+		t.Fatalf("expected ConfigurationError for PoolTimeoutSeconds=0, got %v", err)
+	}
+
+	badSMTP := mail.DefaultSmtpSettings("localhost", 587)
+	badSMTP.TimeoutSeconds = 0
+	if err := badSMTP.Validate(); !core.HasCode(err, core.CodeConfiguration) {
+		t.Fatalf("expected ConfigurationError for SMTP TimeoutSeconds=0, got %v", err)
+	}
+	badSMTP2 := mail.DefaultSmtpSettings("localhost", 0)
+	badSMTP2.Port = 0
+	if err := badSMTP2.Validate(); !core.HasCode(err, core.CodeConfiguration) {
+		t.Fatalf("expected ConfigurationError for SMTP Port=0, got %v", err)
+	}
+
+	if _, err := data.NewPipelineBuilder(0); !core.HasCode(err, core.CodeConfiguration) {
+		t.Fatalf("expected ConfigurationError for NewPipelineBuilder(0), got %v", err)
+	}
+
+	// PipelineBuilder must abort blocked producer immediately when a downstream stage errors.
+	pb, err := data.NewPipelineBuilder(1)
+	if err != nil {
+		t.Fatalf("NewPipelineBuilder: %v", err)
+	}
+	_, _ = pb.Map("pass", 1, func(_ context.Context, v any) (any, error) { return v, nil })
+	_, _ = pb.Map("fail", 1, func(_ context.Context, _ any) (any, error) {
+		return nil, core.ExternalDependencyError("stage 2 failed", nil, nil, nil)
+	})
+
+	src := make(chan any)
+	stopSrc := make(chan struct{})
+	defer close(stopSrc)
+	go func() {
+		for i := 0; ; i++ {
+			select {
+			case src <- i:
+			case <-stopSrc:
+				return
+			}
+		}
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		_, runErr := pb.Run(context.Background(), src, nil)
+		done <- runErr
+	}()
+	select {
+	case runErr := <-done:
+		if !errors.Is(runErr, runErr) || !core.HasCode(runErr, core.CodeExternalDependency) {
+			t.Fatalf("expected ExternalDependency error, got %v", runErr)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("PipelineBuilder.Run deadlocked on stage error")
 	}
 }

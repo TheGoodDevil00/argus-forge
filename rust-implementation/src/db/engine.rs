@@ -1,5 +1,9 @@
 use std::collections::HashMap;
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -7,8 +11,13 @@ use deadpool_postgres::{
     Config as DeadpoolConfig, ManagerConfig, Pool, PoolConfig, RecyclingMethod, Runtime, Timeouts,
 };
 use parking_lot::Mutex;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{ClientConfig, RootCertStore};
 use serde_json::json;
-use tokio_postgres::NoTls;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
+use tokio_rustls::TlsConnector;
 
 use crate::core::clock::{Clock, default_clock};
 use crate::core::errors::{ArgusError, ArgusResult};
@@ -34,6 +43,7 @@ pub struct DatabaseSettings {
     pub pgbouncer_prepared_statements: bool,
     pub statement_cache_size: usize,
     pub prepared_statement_cache_size: usize,
+    pub ssl_root_cert: Option<String>,
 }
 
 impl DatabaseSettings {
@@ -54,6 +64,7 @@ impl DatabaseSettings {
             pgbouncer_prepared_statements: false,
             statement_cache_size: 100,
             prepared_statement_cache_size: 100,
+            ssl_root_cert: None,
         }
     }
 
@@ -103,6 +114,10 @@ impl DatabaseSettings {
                 100,
                 Some(0),
             )? as usize,
+            ssl_root_cert: match reader.get_str("SSL_ROOT_CERT", "") {
+                s if s.is_empty() => None,
+                s => Some(s),
+            },
         };
         settings.validate()?;
         Ok(settings)
@@ -126,6 +141,120 @@ impl DatabaseSettings {
 #[must_use]
 pub fn normalize_dsn(raw: &str) -> String {
     raw.replacen("postgresql+asyncpg://", "postgresql://", 1)
+}
+
+#[derive(Clone)]
+struct RustlsPgConnector {
+    connector: TlsConnector,
+}
+
+impl RustlsPgConnector {
+    fn from_settings(ssl_root_cert: Option<&str>) -> ArgusResult<Self> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut root_store = RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        if let Some(ca_path) = ssl_root_cert {
+            let pem_bytes = std::fs::read(ca_path).map_err(|e| {
+                ArgusError::configuration(format!(
+                    "Failed to read Postgres SSL root cert {ca_path:?}: {e}"
+                ))
+            })?;
+            let certs = CertificateDer::pem_slice_iter(&pem_bytes)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| {
+                    ArgusError::configuration(format!(
+                        "Invalid PEM in Postgres SSL root cert {ca_path:?}: {e}"
+                    ))
+                })?;
+            if certs.is_empty() {
+                return Err(ArgusError::configuration(format!(
+                    "No certificates found in Postgres SSL root cert {ca_path:?}"
+                )));
+            }
+            for cert in certs {
+                root_store.add(cert).map_err(|e| {
+                    ArgusError::configuration(format!(
+                        "Failed to add Postgres SSL root cert {ca_path:?}: {e}"
+                    ))
+                })?;
+            }
+        }
+        let config = ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        Ok(Self {
+            connector: TlsConnector::from(Arc::new(config)),
+        })
+    }
+}
+
+struct RustlsPgTlsConnect {
+    connector: TlsConnector,
+    server_name: ServerName<'static>,
+}
+
+struct RustlsPgStream<S>(tokio_rustls::client::TlsStream<S>);
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for RustlsPgStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for RustlsPgStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream for RustlsPgStream<S> {
+    fn channel_binding(&self) -> ChannelBinding {
+        ChannelBinding::none()
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> TlsConnect<S> for RustlsPgTlsConnect {
+    type Stream = RustlsPgStream<S>;
+    type Error = io::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Stream, Self::Error>> + Send>>;
+
+    fn connect(self, stream: S) -> Self::Future {
+        Box::pin(async move {
+            let tls_stream = self.connector.connect(self.server_name, stream).await?;
+            Ok(RustlsPgStream(tls_stream))
+        })
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> MakeTlsConnect<S> for RustlsPgConnector {
+    type Stream = RustlsPgStream<S>;
+    type TlsConnect = RustlsPgTlsConnect;
+    type Error = io::Error;
+
+    fn make_tls_connect(&mut self, domain: &str) -> Result<Self::TlsConnect, Self::Error> {
+        let server_name = ServerName::try_from(domain.to_owned())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        Ok(RustlsPgTlsConnect {
+            connector: self.connector.clone(),
+            server_name,
+        })
+    }
 }
 
 /// Wrapper around a checked-out `deadpool_postgres::Object` that drops the physical connection
@@ -304,9 +433,11 @@ impl DatabaseEngine {
             recycling_method: recycling,
         });
 
+        let tls_connector =
+            RustlsPgConnector::from_settings(self.settings.ssl_root_cert.as_deref())?;
         let mgr = deadpool_postgres::Manager::from_config(
             pg_cfg,
-            NoTls,
+            tls_connector,
             cfg.manager.expect("manager config set"),
         );
         let pool = Pool::builder(mgr)

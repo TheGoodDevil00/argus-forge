@@ -57,29 +57,17 @@ func (s *SmtpSettings) Validate() error {
 	if s.Host == "" {
 		return core.ConfigurationError("SMTP host must be non-empty", nil)
 	}
-	if s.Port == 0 {
-		s.Port = 587
-	}
 	if s.Port < 1 || s.Port > 65535 {
 		return core.ConfigurationError("SMTP port must be between 1 and 65535", map[string]any{"port": s.Port})
 	}
 	if s.UseTLS && s.StartTLS {
 		return core.ConfigurationError("use_tls and start_tls are mutually exclusive", nil)
 	}
-	if s.TimeoutSeconds == 0 {
-		s.TimeoutSeconds = 15.0
-	}
 	if math.IsNaN(s.TimeoutSeconds) || math.IsInf(s.TimeoutSeconds, 0) || s.TimeoutSeconds <= 0 {
 		return core.ConfigurationError("timeout_seconds must be a finite number > 0", nil)
 	}
-	if s.MaxConnections == 0 {
-		s.MaxConnections = 5
-	}
 	if s.MaxConnections < 1 {
 		return core.ConfigurationError("max_connections must be >= 1", nil)
-	}
-	if s.MaxConnectionAgeSeconds == 0 {
-		s.MaxConnectionAgeSeconds = 300.0
 	}
 	if math.IsNaN(s.MaxConnectionAgeSeconds) || math.IsInf(s.MaxConnectionAgeSeconds, 0) || s.MaxConnectionAgeSeconds <= 0 {
 		return core.ConfigurationError("max_connection_age_seconds must be a finite number > 0", nil)

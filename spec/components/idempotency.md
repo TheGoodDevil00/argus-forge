@@ -11,6 +11,7 @@ Canonicalize the request payload before hashing:
 - **Raw UTF-8 without HTML or ASCII escaping:**
   - Python: `json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")`.
   - Go: `encoding/json.NewEncoder(&buf)` with `enc.SetEscapeHTML(false)` (leaving `<`, `>`, `&` unescaped!) and canonical key-sorted map serialization.
+  - **Number formatting caveat across languages:** Integer fields (`1`) serialize as `1` in Python, Go, and Rust, whereas a whole-number Python `float` (`1.0`) serializes as `"1.0"` in `json.dumps` vs `"1"` in Go `encoding/json`. Keep integer quantities integer-typed and represent exact decimal amounts as strings when hashing payloads shared across multiple language backends.
 - Compute lowercase hex `SHA-256` (`64`-char hex string) over those UTF-8 bytes. Implementations MUST pass every vector in `spec/conformance/idempotency.vectors.json`.
 
 ## Postgres Storage & Acquire Semantics

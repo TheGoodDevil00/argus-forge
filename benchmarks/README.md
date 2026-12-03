@@ -24,6 +24,6 @@ Runs `grafana/k6:latest` against identical containerized HTTP backends (`POST /o
 
 Run from repository root with the pinned Docker stack up:
 ```bash
-docker compose -f deploy/docker-compose.yml -f temp/docker-compose.hetzner.yml up -d
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.bench.yml up -d
 python benchmarks/k6/run_k6_suite.py
 ```

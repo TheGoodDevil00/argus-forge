@@ -4,7 +4,7 @@ This directory is the language-neutral source of truth for Argus Forge across im
 
 ## Layout
 
-- `components/` — Behavioural specifications describing state machines, formulas, invariants, Postgres protocols, and error/telemetry contracts (`errors-and-telemetry.md`).
+- `components/` — Behavioural specifications describing state machines, formulas, invariants, Postgres protocols, and error/telemetry contracts (`errors-and-telemetry.md`, `operation-context.md`, `database-engine.md`, `worker-pool.md`, `concurrency-limiter.md`, `single-flight.md`, `read-write-router.md`, `pipeline-and-checkpoints.md`, `circuit-breaker.md`, `retry-backoff.md`, `rate-limiter.md`, `idempotency.md`, `outbox.md`, `keyset-pagination.md`, `smtp-delivery.md`).
 - `conformance/` — Language-neutral `*.vectors.json` test suites consumed by each language implementation (`python/src/argus_forge/testing/conformance.py`).
 - `schema/` — Canonical PostgreSQL DDL (`*.sql`) for stateful tables (`argus_idempotency_keys`, `argus_outbox_events`, `argus_data_checkpoints`, `argus_mail_suppressions`).
 

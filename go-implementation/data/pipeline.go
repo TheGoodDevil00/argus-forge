@@ -22,9 +22,6 @@ type PipelineBuilder struct {
 
 // NewPipelineBuilder creates a PipelineBuilder with bounded channel bufferSize between stages.
 func NewPipelineBuilder(bufferSize int) (*PipelineBuilder, error) {
-	if bufferSize == 0 {
-		bufferSize = 64
-	}
 	if bufferSize < 1 {
 		return nil, core.ConfigurationError("buffer_size must be >= 1", map[string]any{"buffer_size": bufferSize})
 	}
@@ -37,9 +34,6 @@ func (pb *PipelineBuilder) Map(
 	concurrency int,
 	fn func(context.Context, any) (any, error),
 ) (*PipelineBuilder, error) {
-	if concurrency == 0 {
-		concurrency = 1
-	}
 	if concurrency < 1 {
 		return nil, core.ConfigurationError("Stage concurrency must be >= 1", map[string]any{"concurrency": concurrency})
 	}

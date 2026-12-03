@@ -35,13 +35,17 @@ postgres-types = { version = "0.2", features = ["with-chrono-0_4", "with-uuid-1"
 rand = "0.10"
 regex = "1"
 rust_decimal = { version = "1.43", features = ["serde"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+rustls-pki-types = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
 tokio = { version = "1.54", features = ["full"] }
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12"] }
 tokio-util = "0.7"
 uuid = { version = "1", features = ["v4", "serde"] }
+webpki-roots = "1.0"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

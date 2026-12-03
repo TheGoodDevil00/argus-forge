@@ -1,0 +1,17 @@
+services:
+  postgres:
+    cpuset: "0,1"
+    cpus: 2.0
+    mem_limit: 2560m
+
+  pgbouncer:
+    cpuset: "0,1"
+    cpus: 2.0
+    mem_limit: 256m
+    environment:
+      ADMIN_USERS: "postgres,argus"
+
+  mailpit:
+    cpuset: "0,1"
+    cpus: 2.0
+    mem_limit: 256m

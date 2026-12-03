@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use lettre::address::Envelope;
 use lettre::transport::smtp::PoolConfig;
 use lettre::transport::smtp::authentication::Credentials;
-use lettre::transport::smtp::client::{Tls, TlsParameters};
+use lettre::transport::smtp::client::{Certificate, Identity, Tls, TlsParameters};
 use lettre::{Address, AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use parking_lot::Mutex;
 use serde_json::json;
@@ -224,6 +224,39 @@ impl SmtpTransport {
         })
     }
 
+    fn build_tls_parameters(&self) -> ArgusResult<TlsParameters> {
+        let mut builder = TlsParameters::builder(self.settings.host.clone());
+        if let Some(ca_path) = &self.settings.ca_file {
+            let ca_pem = std::fs::read(ca_path).map_err(|e| {
+                ArgusError::configuration(format!("Failed to read SMTP CA file {ca_path:?}: {e}"))
+            })?;
+            let cert = Certificate::from_pem(&ca_pem).map_err(|e| {
+                ArgusError::configuration(format!("Invalid SMTP CA certificate PEM: {e}"))
+            })?;
+            builder = builder.add_root_certificate(cert);
+        }
+        if let Some(cert_path) = &self.settings.client_cert {
+            let cert_pem = std::fs::read(cert_path).map_err(|e| {
+                ArgusError::configuration(format!(
+                    "Failed to read SMTP client certificate {cert_path:?}: {e}"
+                ))
+            })?;
+            let key_path = self.settings.client_key.as_deref().unwrap_or(cert_path);
+            let key_pem = std::fs::read(key_path).map_err(|e| {
+                ArgusError::configuration(format!(
+                    "Failed to read SMTP client key {key_path:?}: {e}"
+                ))
+            })?;
+            let identity = Identity::from_pem(&cert_pem, &key_pem).map_err(|e| {
+                ArgusError::configuration(format!("Invalid SMTP client identity PEM: {e}"))
+            })?;
+            builder = builder.identify_with(identity);
+        }
+        builder.build().map_err(|e| {
+            ArgusError::configuration(format!("Failed to build SMTP TLS parameters: {e}"))
+        })
+    }
+
     fn build_mailer(&self) -> ArgusResult<AsyncSmtpTransport<Tokio1Executor>> {
         let mut builder =
             AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.settings.host)
@@ -238,14 +271,10 @@ impl SmtpTransport {
                 );
 
         if self.settings.use_tls {
-            let tls_params = TlsParameters::new(self.settings.host.clone()).map_err(|e| {
-                ArgusError::configuration(format!("Failed to build SMTP TLS parameters: {e}"))
-            })?;
+            let tls_params = self.build_tls_parameters()?;
             builder = builder.tls(Tls::Wrapper(tls_params));
         } else if self.settings.start_tls {
-            let tls_params = TlsParameters::new(self.settings.host.clone()).map_err(|e| {
-                ArgusError::configuration(format!("Failed to build SMTP STARTTLS parameters: {e}"))
-            })?;
+            let tls_params = self.build_tls_parameters()?;
             builder = builder.tls(Tls::Required(tls_params));
         } else {
             builder = builder.tls(Tls::None);

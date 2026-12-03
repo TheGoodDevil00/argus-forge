@@ -5,7 +5,7 @@ use std::sync::Arc;
 use futures_util::stream::{Stream, StreamExt};
 use serde_json::json;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::core::errors::{ArgusError, ArgusResult};
@@ -100,12 +100,12 @@ impl<In: Send + 'static, Out: Send + 'static> PipelineBuilder<In, Out> {
         }
 
         let cancel = CancellationToken::new();
-        let mut handles: Vec<JoinHandle<ArgusResult<()>>> = Vec::new();
+        let mut join_set: JoinSet<ArgusResult<()>> = JoinSet::new();
 
         // Producer task
         let first_tx = txs.remove(0);
         let cancel_prod = cancel.clone();
-        handles.push(tokio::spawn(async move {
+        join_set.spawn(async move {
             let mut s = Box::pin(source);
             loop {
                 let next_item = tokio::select! {
@@ -128,7 +128,7 @@ impl<In: Send + 'static, Out: Send + 'static> PipelineBuilder<In, Out> {
                 }
             }
             Ok(())
-        }));
+        });
 
         // Stage worker tasks
         let mut rx_iter = rxs.into_iter();
@@ -141,7 +141,7 @@ impl<In: Send + 'static, Out: Send + 'static> PipelineBuilder<In, Out> {
                 let tx_ref = out_tx.clone();
                 let func = stage.transform.clone();
                 let cancel_st = cancel.clone();
-                handles.push(tokio::spawn(async move {
+                join_set.spawn(async move {
                     loop {
                         let item = tokio::select! {
                             biased;
@@ -169,7 +169,7 @@ impl<In: Send + 'static, Out: Send + 'static> PipelineBuilder<In, Out> {
                             }
                         }
                     }
-                }));
+                });
             }
             // Drop original out_tx so channel closes cleanly once all stage workers exit.
             drop(out_tx);
@@ -181,7 +181,7 @@ impl<In: Send + 'static, Out: Send + 'static> PipelineBuilder<In, Out> {
         let cancel_sink = cancel.clone();
         let mut sink_opt = sink;
 
-        handles.push(tokio::spawn(async move {
+        join_set.spawn(async move {
             loop {
                 let item = tokio::select! {
                     biased;
@@ -200,11 +200,11 @@ impl<In: Send + 'static, Out: Send + 'static> PipelineBuilder<In, Out> {
                     results_clone.lock().await.push(typed);
                 }
             }
-        }));
+        });
 
         let mut first_err: Option<ArgusError> = None;
-        for h in handles {
-            match h.await {
+        while let Some(res) = join_set.join_next().await {
+            match res {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => {
                     if first_err.is_none() {
@@ -213,7 +213,7 @@ impl<In: Send + 'static, Out: Send + 'static> PipelineBuilder<In, Out> {
                     }
                 }
                 Err(join_err) => {
-                    if first_err.is_none() {
+                    if first_err.is_none() && !join_err.is_cancelled() {
                         first_err = Some(ArgusError::unknown(format!(
                             "Pipeline task panicked: {join_err}"
                         )));

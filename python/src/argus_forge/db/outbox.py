@@ -79,6 +79,17 @@ outbox_events_table = Table(
         "id",
         postgresql_where=text("status = 'PROCESSING'"),
     ),
+    Index(
+        "ix_argus_outbox_sent_at",
+        "sent_at",
+        postgresql_where=text("status = 'SENT'"),
+    ),
+    Index(
+        "ix_argus_outbox_dead_letter",
+        "created_at",
+        "id",
+        postgresql_where=text("status = 'DEAD_LETTER'"),
+    ),
 )
 
 
@@ -120,11 +131,22 @@ class OutboxWriter:
         now = self._clock.utc_now()
         avail = now if available_at is None else available_at
 
+        try:
+            payload_json = json.dumps(
+                payload,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+                default=str,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError("Outbox payload must be JSON serializable") from exc
+
         stmt = (
             outbox_events_table.insert()
             .values(
                 topic=topic,
-                payload_json=json.dumps(payload, separators=(",", ":"), default=str),
+                payload_json=payload_json,
                 correlation_id=corr_id,
                 status=str(OutboxStatus.PENDING),
                 attempts=0,
