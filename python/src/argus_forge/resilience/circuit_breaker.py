@@ -145,7 +145,7 @@ class CircuitBreaker:
             if self._half_open_successes >= self._success_threshold:
                 self._transition(CircuitState.CLOSED)
         elif self._state == CircuitState.CLOSED:
-            #reset consecutive faliure streak or any success so infrequent blips dont accumulate
+            # Reset consecutive failure streak on any success so infrequent blips don't accumulate
             self._failure_count = 0
 
     def _on_failure(self, exc: Exception, *, is_probe: bool, generation: int) -> None:

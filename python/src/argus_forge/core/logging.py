@@ -42,7 +42,7 @@ class JsonFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
-            #utc timestamp to avoid timezone messess
+            # UTC timestamp to avoid timezone messes
             "timestamp": self._clock.utc_now().isoformat(),
             "level": record.levelname,
             "logger": record.name,
@@ -58,7 +58,7 @@ class JsonFormatter(logging.Formatter):
                 correlation_id = ctx.correlation_id
         if correlation_id is not None:
             payload["correlation_id"] = correlation_id
-        #extract caller extra={...} keys while ignoreing private LogRecord internals
+        # Extract caller extra={...} keys while ignoring private LogRecord internals
         extra_fields = {
             key: value
             for key, value in record.__dict__.items()
@@ -72,12 +72,12 @@ class JsonFormatter(logging.Formatter):
                 "type": type(exc).__name__,
                 "traceback": self.formatException(record.exc_info),
             }
-            #merge structured error_code, retyable and details when failure is an ArgusError
+            # Merge structured error_code, retryable, and details when failure is an ArgusError
             if isinstance(exc, ArgusError):
                 error_payload.update(exc.to_dict())
             payload["error"] = error_payload
 
-        #compact seperators cut the log payload size, default=str ensures unserialisable object never crashes logging
+        # Compact separators cut log payload size; default=str ensures unserializable objects never crash logging
         return json.dumps(payload, default=str, separators=(",", ":"))
 
 

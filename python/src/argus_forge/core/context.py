@@ -21,7 +21,7 @@ class OperationContext:
     #binds all logs, db queries and outbox work from one req under a single searchable id
     correlation_id: str
     deadline_at: float | None = None
-    # repr=false becase cancellation state at runtime is signaling and not context identity
+    # repr=False because cancellation state at runtime is signaling and not context identity
     _cancel_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False, compare=False)
 
     @classmethod 
@@ -46,7 +46,7 @@ class OperationContext:
         )
 
     def with_timeout(self, timeout_seconds: float, *, clock: Clock = DEFAULT_CLOCK) -> OperationContext:
-        #guard againts negative or non-finite child budgets before computing deadline
+        # Guard against negative or non-finite child budgets before computing deadline
         if not math.isfinite(timeout_seconds) or timeout_seconds < 0:
             raise ConfigurationError(
                 "timeout_seconds must be a finite number >= 0",
@@ -95,7 +95,7 @@ class OperationContext:
                 details={"correlation_id":self.correlation_id}
             )
 
-#hoolds the active context implicitly per corouting
+# Holds the active context implicitly per coroutine
 _CURRENT_CONTEXT: ContextVar[OperationContext | None] = ContextVar(
     "argus_forge_current_context",
     default=None,
