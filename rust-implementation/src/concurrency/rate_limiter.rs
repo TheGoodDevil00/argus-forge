@@ -78,11 +78,15 @@ impl BucketStore {
                 bucket.tokens = (bucket.tokens + elapsed * rate).min(capacity);
                 bucket.last_refill = now;
             }
-            if track_lru {
+            if self.max_keys.is_some() {
                 bucket.seq = seq;
-                self.order.push_back((key.to_owned(), seq));
             }
-            return Self::decide(bucket, requested, rate);
+            let decision = Self::decide(bucket, requested, rate);
+            if let Some(limit) = self.max_keys {
+                self.order.push_back((key.to_owned(), seq));
+                self.compact_order_if_needed(limit);
+            }
+            return decision;
         }
 
         if let Some(limit) = self.max_keys {
@@ -103,10 +107,20 @@ impl BucketStore {
         };
         let decision = Self::decide(&mut bucket, requested, rate);
         self.buckets.insert(key.to_owned(), bucket);
-        if track_lru {
+        if let Some(limit) = self.max_keys {
             self.order.push_back((key.to_owned(), seq));
+            self.compact_order_if_needed(limit);
         }
         decision
+    }
+
+    fn compact_order_if_needed(&mut self, limit: usize) {
+        if self.order.len() <= limit.saturating_mul(2).max(4) {
+            return;
+        }
+        let buckets = &self.buckets;
+        self.order
+            .retain(|(k, s)| buckets.get(k).is_some_and(|b| b.seq == *s));
     }
 
     fn decide(bucket: &mut Bucket, requested: f64, rate: f64) -> RateLimitDecision {

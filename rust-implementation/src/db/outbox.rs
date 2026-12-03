@@ -173,6 +173,12 @@ impl Default for OutboxRelayConfig {
     }
 }
 
+#[derive(Debug, Default)]
+struct RelayHealthState {
+    consecutive_failures: u64,
+    last_error: Option<String>,
+}
+
 /// 3-phase transactional outbox relay (`Claim` -> `Dispatch` outside DB tx -> `Finalize` with optimistic CAS).
 pub struct OutboxRelay {
     engine: Arc<DatabaseEngine>,
@@ -186,6 +192,7 @@ pub struct OutboxRelay {
     metrics: Arc<dyn Metrics>,
     handlers: Mutex<HashMap<String, Arc<dyn OutboxHandler>>>,
     runtime: AsyncMutex<Option<(CancellationToken, JoinHandle<()>)>>,
+    health_state: Arc<Mutex<RelayHealthState>>,
 }
 
 impl OutboxRelay {
@@ -226,6 +233,7 @@ impl OutboxRelay {
             metrics: cfg.metrics.unwrap_or_else(noop_metrics),
             handlers: Mutex::new(HashMap::new()),
             runtime: AsyncMutex::new(None),
+            health_state: Arc::new(Mutex::new(RelayHealthState::default())),
         })
     }
 
@@ -476,6 +484,42 @@ impl OutboxRelay {
         Ok(count)
     }
 
+    async fn run_poll_loop(
+        worker: Arc<Self>,
+        token: CancellationToken,
+    ) {
+        while !token.is_cancelled() {
+            let count = match worker.process_once().await {
+                Ok(n) => {
+                    let mut st = worker.health_state.lock();
+                    st.consecutive_failures = 0;
+                    st.last_error = None;
+                    n
+                }
+                Err(err) => {
+                    {
+                        let mut st = worker.health_state.lock();
+                        st.consecutive_failures += 1;
+                        st.last_error = Some(err.to_string());
+                    }
+                    worker
+                        .metrics
+                        .increment("outbox_relay_poll_errors_total", 1.0, None);
+                    0
+                }
+            };
+            if count as i64 >= worker.batch_size {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            tokio::select! {
+                biased;
+                () = token.cancelled() => break,
+                () = tokio::time::sleep(Duration::from_secs_f64(worker.poll_interval_seconds)) => {}
+            }
+        }
+    }
+
     pub async fn start_relay(self: &Arc<Self>) -> ArgusResult<()> {
         let mut guard = self.runtime.lock().await;
         if let Some((_, handle)) = guard.as_ref()
@@ -483,23 +527,15 @@ impl OutboxRelay {
         {
             return Ok(());
         }
+        {
+            let mut st = self.health_state.lock();
+            st.consecutive_failures = 0;
+            st.last_error = None;
+        }
         let token = CancellationToken::new();
         let token_clone = token.clone();
         let relay_clone = Arc::clone(self);
-        let handle = tokio::spawn(async move {
-            while !token_clone.is_cancelled() {
-                let count = relay_clone.process_once().await.unwrap_or_default();
-                if count as i64 >= relay_clone.batch_size {
-                    tokio::task::yield_now().await;
-                    continue;
-                }
-                tokio::select! {
-                    biased;
-                    () = token_clone.cancelled() => break,
-                    () = tokio::time::sleep(Duration::from_secs_f64(relay_clone.poll_interval_seconds)) => {}
-                }
-            }
-        });
+        let handle = tokio::spawn(Self::run_poll_loop(relay_clone, token_clone));
         *guard = Some((token, handle));
         Ok(())
     }
@@ -521,53 +557,34 @@ impl Lifecycle for OutboxRelay {
     }
 
     async fn start(&self) -> ArgusResult<()> {
-        // Call start_relay via internal spawn helper without requiring Arc<Self> on &self:
         let mut guard = self.runtime.lock().await;
         if let Some((_, handle)) = guard.as_ref()
             && !handle.is_finished()
         {
             return Ok(());
         }
+        {
+            let mut st = self.health_state.lock();
+            st.consecutive_failures = 0;
+            st.last_error = None;
+        }
         let token = CancellationToken::new();
         let token_clone = token.clone();
-        let engine = self.engine.clone();
-        let batch_size = self.batch_size;
-        let poll_interval = self.poll_interval_seconds;
-        let lease_seconds = self.lease_seconds;
-        let handler_concurrency = self.handler_concurrency;
-        let backoff = self.backoff.clone();
-        let clock = self.clock.clone();
-        let metrics = self.metrics.clone();
-        let handlers_snapshot = self.handlers.lock().clone();
-        let name = self.name.clone();
-
-        let worker_relay = OutboxRelay {
-            engine,
-            name,
-            batch_size,
-            poll_interval_seconds: poll_interval,
-            lease_seconds,
-            handler_concurrency,
-            backoff,
-            clock,
-            metrics,
-            handlers: Mutex::new(handlers_snapshot),
+        let worker_relay = Arc::new(OutboxRelay {
+            engine: self.engine.clone(),
+            name: self.name.clone(),
+            batch_size: self.batch_size,
+            poll_interval_seconds: self.poll_interval_seconds,
+            lease_seconds: self.lease_seconds,
+            handler_concurrency: self.handler_concurrency,
+            backoff: self.backoff.clone(),
+            clock: self.clock.clone(),
+            metrics: self.metrics.clone(),
+            handlers: Mutex::new(self.handlers.lock().clone()),
             runtime: AsyncMutex::new(None),
-        };
-        let handle = tokio::spawn(async move {
-            while !token_clone.is_cancelled() {
-                let count = worker_relay.process_once().await.unwrap_or(0);
-                if count as i64 >= worker_relay.batch_size {
-                    tokio::task::yield_now().await;
-                    continue;
-                }
-                tokio::select! {
-                    biased;
-                    () = token_clone.cancelled() => break,
-                    () = tokio::time::sleep(Duration::from_secs_f64(worker_relay.poll_interval_seconds)) => {}
-                }
-            }
+            health_state: Arc::clone(&self.health_state),
         });
+        let handle = tokio::spawn(Self::run_poll_loop(worker_relay, token_clone));
         *guard = Some((token, handle));
         Ok(())
     }
@@ -583,19 +600,26 @@ impl Lifecycle for OutboxRelay {
             .await
             .as_ref()
             .is_some_and(|(_, h)| !h.is_finished());
+        let (consecutive_failures, last_error) = {
+            let st = self.health_state.lock();
+            (st.consecutive_failures, st.last_error.clone())
+        };
         let mut topics: Vec<String> = self.handlers.lock().keys().cloned().collect();
         topics.sort();
         let mut details = BTreeMap::new();
         details.insert("running".to_owned(), json!(running));
         details.insert("topics".to_owned(), json!(topics));
-        HealthReport::new(
-            &self.name,
-            if running {
-                HealthStatus::Healthy
-            } else {
-                HealthStatus::Unhealthy
-            },
-        )
-        .with_details(details)
+        details.insert("consecutive_failures".to_owned(), json!(consecutive_failures));
+        if let Some(ref err) = last_error {
+            details.insert("last_error".to_owned(), json!(err));
+        }
+        let status = if !running || consecutive_failures >= 3 {
+            HealthStatus::Unhealthy
+        } else if consecutive_failures > 0 {
+            HealthStatus::Degraded
+        } else {
+            HealthStatus::Healthy
+        };
+        HealthReport::new(&self.name, status).with_details(details)
     }
 }
