@@ -22,7 +22,7 @@ class HealthStatus(StrEnum):
     #component is not functional and cannot serve requests
     UNHEALTHY = "UNHEALTHY"
 
-@dataclass(frozen = True, slots = True)
+@dataclass(frozen=True, slots=True)
 class HealthReport:
     #to identify which specific dependency degraded 
     name: str
@@ -88,9 +88,12 @@ class LifecycleManager:
             try:
                 await component.start()
             # Catch BaseException so asyncio.CancelledError during startup still triggers LIFO rollback.
-            except BaseException:
-                #roll back to already started resources in reverse order so booot failure doesnt leak open connections
-                await asyncio.shield(self.stop_all())
+            except BaseException as exc:
+                # Roll back already-started resources in reverse order without masking the root startup error.
+                try:
+                    await asyncio.shield(self.stop_all())
+                except Exception as rollback_exc:
+                    exc.add_note(f"Rollback error during stop_all: {rollback_exc}")
                 raise
             self._started.append(component)
 
@@ -115,7 +118,7 @@ class LifecycleManager:
     async def health_check_all(self) -> dict[str, HealthReport]:
         #snapshot the current list so conc registrations cant shift indices while gather() is awaiting
         components = list(self._components)
-        #return_exceptions = True prevents one crashing probe from aborting visiblity into other deps
+        # return_exceptions=True prevents one crashing probe from aborting visibility into other deps
         results = await asyncio.gather(
             *(self._run_health_check(component) for component in components),
             return_exceptions=True,

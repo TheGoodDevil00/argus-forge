@@ -133,3 +133,36 @@ def test_settings_logging_async_filter_and_metrics() -> None:
     with measure_duration(fm, "op", clock=clock):
         clock.advance(0.5)
     assert fm.observations == [("op", 0.5, {})]
+
+
+async def test_lifecycle_rollback_preserves_original_startup_exception() -> None:
+    class RollingBack:
+        def __init__(self, name: str, *, fail_start: bool = False, fail_stop: bool = False) -> None:
+            self._name = name
+            self._fail_start = fail_start
+            self._fail_stop = fail_stop
+
+        @property
+        def name(self) -> str:
+            return self._name
+
+        async def start(self) -> None:
+            if self._fail_start:
+                raise RuntimeError("original startup failure")
+
+        async def stop(self) -> None:
+            if self._fail_stop:
+                raise OSError("secondary rollback failure")
+
+        async def health_check(self) -> HealthReport:
+            return HealthReport(name=self._name, status=HealthStatus.HEALTHY)
+
+    mgr = LifecycleManager(
+        [
+            RollingBack("a", fail_stop=True),
+            RollingBack("b", fail_start=True),
+        ]
+    )
+    with pytest.raises(RuntimeError, match="original startup failure") as exc_info:
+        await mgr.start_all()
+    assert any("Rollback error during stop_all" in note for note in exc_info.value.__notes__)
