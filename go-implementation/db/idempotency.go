@@ -17,21 +17,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// PgIdempotencyRecord represents a stored Postgres idempotency key row.
-type PgIdempotencyRecord struct {
-	Key          string
-	RequestHash  string
-	Status       string
-	ResponseJSON *string
-	CreatedAt    time.Time
-	ExpiresAt    time.Time
-}
+// PgIdempotencyRecord aliases core.IdempotencyRecord so PostgresIdempotencyStore satisfies core/concurrency.IdempotencyStore.
+type PgIdempotencyRecord = core.IdempotencyRecord
 
-// PgAcquireOutcome represents the result of PostgresIdempotencyStore.TryAcquire.
-type PgAcquireOutcome struct {
-	Acquired bool
-	Record   *PgIdempotencyRecord
-}
+// PgAcquireOutcome aliases core.AcquireOutcome for PostgresIdempotencyStore.TryAcquire.
+type PgAcquireOutcome = core.AcquireOutcome
 
 func validateCanonicalJSON(v any) error {
 	if v == nil {
@@ -245,21 +235,63 @@ FROM argus_idempotency_keys
 WHERE key = $1 AND NOT EXISTS (SELECT 1 FROM upsert)
 `
 
+const acquireOrGetIdempotencyDBClockSQL = `
+WITH clock_bounds AS (
+    SELECT clock_timestamp() AS now_ts
+),
+upsert AS (
+    INSERT INTO argus_idempotency_keys (key, request_hash, status, response_json, created_at, expires_at)
+    SELECT $1, $2, 'IN_PROGRESS', NULL, cb.now_ts, cb.now_ts + make_interval(secs => $3)
+    FROM clock_bounds cb
+    ON CONFLICT (key) DO UPDATE
+    SET request_hash = EXCLUDED.request_hash,
+        status = EXCLUDED.status,
+        response_json = NULL,
+        created_at = EXCLUDED.created_at,
+        expires_at = EXCLUDED.expires_at
+    WHERE argus_idempotency_keys.expires_at <= (SELECT now_ts FROM clock_bounds)
+    RETURNING true AS acquired, key, request_hash, status, response_json, created_at, expires_at
+)
+SELECT acquired, key, request_hash, status, response_json, created_at, expires_at FROM upsert
+UNION ALL
+SELECT false AS acquired, key, request_hash, status, response_json, created_at, expires_at
+FROM argus_idempotency_keys
+WHERE key = $1 AND NOT EXISTS (SELECT 1 FROM upsert)
+`
+
 const selectIdempotencyKeySQL = `
 SELECT key, request_hash, status, response_json, created_at, expires_at
 FROM argus_idempotency_keys
 WHERE key = $1
 `
 
-func acquireInTx(ctx context.Context, tx pgx.Tx, timeoutSQL, key, requestHash string, now, expiresAt time.Time, canReselect bool) (*PgAcquireOutcome, error) {
+func populateDecodedPayload(rec *core.IdempotencyRecord) {
+	if rec.ResponseJSON != nil {
+		var decoded any
+		if err := json.Unmarshal([]byte(*rec.ResponseJSON), &decoded); err == nil {
+			rec.ResponsePayload = decoded
+		}
+	}
+}
+
+func acquireInTx(ctx context.Context, tx pgx.Tx, timeoutSQL, key, requestHash string, now, expiresAt *time.Time, ttlSeconds float64, canReselect bool) (*PgAcquireOutcome, error) {
 	var acquired bool
 	var rec PgIdempotencyRecord
+	var statusStr string
 	var err error
+	querySQL := acquireOrGetIdempotencySQL
+	var queryArgs []any
+	if now == nil || expiresAt == nil {
+		querySQL = acquireOrGetIdempotencyDBClockSQL
+		queryArgs = []any{key, requestHash, ttlSeconds}
+	} else {
+		queryArgs = []any{key, requestHash, *now, *expiresAt}
+	}
 	if timeoutSQL != "" {
 		// Pipeline PgBouncer per-tx set_config alongside the acquire CTE in 1 round-trip.
 		var batch pgx.Batch
 		batch.Queue(timeoutSQL)
-		batch.Queue(acquireOrGetIdempotencySQL, key, requestHash, now, expiresAt)
+		batch.Queue(querySQL, queryArgs...)
 		br := tx.SendBatch(ctx, &batch)
 		if _, tErr := br.Exec(); tErr != nil {
 			_ = br.Close()
@@ -269,7 +301,7 @@ func acquireInTx(ctx context.Context, tx pgx.Tx, timeoutSQL, key, requestHash st
 			&acquired,
 			&rec.Key,
 			&rec.RequestHash,
-			&rec.Status,
+			&statusStr,
 			&rec.ResponseJSON,
 			&rec.CreatedAt,
 			&rec.ExpiresAt,
@@ -279,17 +311,19 @@ func acquireInTx(ctx context.Context, tx pgx.Tx, timeoutSQL, key, requestHash st
 			err = closeErr
 		}
 	} else {
-		err = tx.QueryRow(ctx, acquireOrGetIdempotencySQL, key, requestHash, now, expiresAt).Scan(
+		err = tx.QueryRow(ctx, querySQL, queryArgs...).Scan(
 			&acquired,
 			&rec.Key,
 			&rec.RequestHash,
-			&rec.Status,
+			&statusStr,
 			&rec.ResponseJSON,
 			&rec.CreatedAt,
 			&rec.ExpiresAt,
 		)
 	}
 	if err == nil {
+		rec.Status = core.IdempotencyStatus(statusStr)
+		populateDecodedPayload(&rec)
 		return &PgAcquireOutcome{Acquired: acquired, Record: &rec}, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -300,15 +334,18 @@ func acquireInTx(ctx context.Context, tx pgx.Tx, timeoutSQL, key, requestHash st
 	}
 	// Under READ COMMITTED, re-read immediately inside the same session after peer commit.
 	var fb PgIdempotencyRecord
+	var fbStatus string
 	fbErr := tx.QueryRow(ctx, selectIdempotencyKeySQL, key).Scan(
 		&fb.Key,
 		&fb.RequestHash,
-		&fb.Status,
+		&fbStatus,
 		&fb.ResponseJSON,
 		&fb.CreatedAt,
 		&fb.ExpiresAt,
 	)
 	if fbErr == nil {
+		fb.Status = core.IdempotencyStatus(fbStatus)
+		populateDecodedPayload(&fb)
 		return &PgAcquireOutcome{Acquired: false, Record: &fb}, nil
 	}
 	if errors.Is(fbErr, pgx.ErrNoRows) {
@@ -319,19 +356,21 @@ func acquireInTx(ctx context.Context, tx pgx.Tx, timeoutSQL, key, requestHash st
 
 // PostgresIdempotencyStore provides CTE-backed 2-phase idempotency storage in PostgreSQL.
 type PostgresIdempotencyStore struct {
-	engine *DatabaseEngine
-	clock  core.Clock
+	engine   *DatabaseEngine
+	clock    core.Clock
+	useDBClk bool
 }
 
-// NewPostgresIdempotencyStore creates a PostgresIdempotencyStore.
+// NewPostgresIdempotencyStore creates a PostgresIdempotencyStore (uses Postgres clock_timestamp when clock is nil).
 func NewPostgresIdempotencyStore(engine *DatabaseEngine, clock core.Clock) (*PostgresIdempotencyStore, error) {
 	if engine == nil {
 		return nil, core.ConfigurationError("DatabaseEngine must be non-nil", nil)
 	}
+	useDBClk := clock == nil
 	if clock == nil {
 		clock = core.DefaultClock
 	}
-	return &PostgresIdempotencyStore{engine: engine, clock: clock}, nil
+	return &PostgresIdempotencyStore{engine: engine, clock: clock, useDBClk: useDBClk}, nil
 }
 
 // TryAcquire attempts to acquire an idempotency key, reclaiming expired rows inline.
@@ -339,11 +378,21 @@ func (s *PostgresIdempotencyStore) TryAcquire(ctx context.Context, key, requestH
 	if key == "" {
 		return PgAcquireOutcome{}, core.ConfigurationError("Idempotency key must be non-empty", nil)
 	}
+	if math.IsNaN(ttlSeconds) || math.IsInf(ttlSeconds, 0) || ttlSeconds <= 0 {
+		return PgAcquireOutcome{}, core.ConfigurationError("ttl_seconds must be a finite number > 0", map[string]any{
+			"ttl_seconds": ttlSeconds,
+		})
+	}
 	for range 5 {
-		now := s.clock.UTCNow()
-		expiresAt := now.Add(time.Duration(ttlSeconds * float64(time.Second)))
+		var nowPtr, expPtr *time.Time
+		if !s.useDBClk {
+			now := s.clock.UTCNow()
+			exp := now.Add(time.Duration(ttlSeconds * float64(time.Second)))
+			nowPtr = &now
+			expPtr = &exp
+		}
 		outcome, err := sessionScopeWithTimeoutMode(ctx, s.engine, SessionOptions{}, false, func(c context.Context, tx pgx.Tx) (*PgAcquireOutcome, error) {
-			return acquireInTx(c, tx, s.engine.PgBouncerTimeoutSQL(), key, requestHash, now, expiresAt, true)
+			return acquireInTx(c, tx, s.engine.PgBouncerTimeoutSQL(), key, requestHash, nowPtr, expPtr, ttlSeconds, true)
 		})
 		if err != nil {
 			return PgAcquireOutcome{}, err
@@ -357,7 +406,7 @@ func (s *PostgresIdempotencyStore) TryAcquire(ctx context.Context, key, requestH
 	})
 }
 
-// Complete persists the completed JSON response for key + requestHash.
+// Complete persists the completed JSON response for an active IN_PROGRESS key + requestHash.
 func (s *PostgresIdempotencyStore) Complete(ctx context.Context, key, requestHash string, responsePayload any) error {
 	encoded, err := serializeResponseJSON(responsePayload)
 	if err != nil {
@@ -366,7 +415,7 @@ func (s *PostgresIdempotencyStore) Complete(ctx context.Context, key, requestHas
 	_, err = SessionScope(ctx, s.engine, SessionOptions{}, func(c context.Context, tx pgx.Tx) (struct{}, error) {
 		_, execErr := tx.Exec(
 			c,
-			"UPDATE argus_idempotency_keys SET status = 'COMPLETED', response_json = $1 WHERE key = $2 AND request_hash = $3",
+			"UPDATE argus_idempotency_keys SET status = 'COMPLETED', response_json = $1 WHERE key = $2 AND request_hash = $3 AND status = 'IN_PROGRESS'",
 			encoded,
 			key,
 			requestHash,
@@ -394,6 +443,21 @@ func (s *PostgresIdempotencyStore) Release(ctx context.Context, key, requestHash
 func (s *PostgresIdempotencyStore) CleanupExpired(ctx context.Context, batchSize int) (int64, error) {
 	if batchSize < 1 {
 		return 0, core.ConfigurationError("batch_size must be >= 1", map[string]any{"batch_size": batchSize})
+	}
+	if s.useDBClk {
+		return SessionScope(ctx, s.engine, SessionOptions{}, func(c context.Context, tx pgx.Tx) (int64, error) {
+			tag, err := tx.Exec(
+				c,
+				`DELETE FROM argus_idempotency_keys WHERE key IN (
+					SELECT key FROM argus_idempotency_keys WHERE expires_at <= clock_timestamp() LIMIT $1
+				)`,
+				batchSize,
+			)
+			if err != nil {
+				return 0, err
+			}
+			return tag.RowsAffected(), nil
+		})
 	}
 	now := s.clock.UTCNow()
 	return SessionScope(ctx, s.engine, SessionOptions{}, func(c context.Context, tx pgx.Tx) (int64, error) {
@@ -428,14 +492,12 @@ func ExecuteIdempotentTx[T any](
 	if key == "" {
 		return zero, core.ConfigurationError("Idempotency key must be non-empty", nil)
 	}
-	if ttlSeconds == 0 {
-		ttlSeconds = 86_400.0
-	}
 	if math.IsNaN(ttlSeconds) || math.IsInf(ttlSeconds, 0) || ttlSeconds <= 0 {
 		return zero, core.ConfigurationError("ttl_seconds must be a finite number > 0", map[string]any{
 			"ttl_seconds": ttlSeconds,
 		})
 	}
+	useDBClk := clock == nil
 	if clock == nil {
 		clock = core.DefaultClock
 	}
@@ -455,11 +517,16 @@ func ExecuteIdempotentTx[T any](
 	}
 
 	for range 5 {
-		now := clock.UTCNow()
-		expiresAt := now.Add(time.Duration(ttlSeconds * float64(time.Second)))
+		var nowPtr, expPtr *time.Time
+		if !useDBClk {
+			now := clock.UTCNow()
+			exp := now.Add(time.Duration(ttlSeconds * float64(time.Second)))
+			nowPtr = &now
+			expPtr = &exp
+		}
 
 		res, txErr := sessionScopeWithTimeoutMode(ctx, engine, SessionOptions{IsolationLevel: isolation}, false, func(c context.Context, tx pgx.Tx) (txResult, error) {
-			outcome, acqErr := acquireInTx(c, tx, engine.PgBouncerTimeoutSQL(), key, reqHash, now, expiresAt, canReselect)
+			outcome, acqErr := acquireInTx(c, tx, engine.PgBouncerTimeoutSQL(), key, reqHash, nowPtr, expPtr, ttlSeconds, canReselect)
 			if acqErr != nil {
 				return txResult{}, acqErr
 			}
@@ -474,7 +541,7 @@ func ExecuteIdempotentTx[T any](
 						map[string]any{"key": key},
 					)
 				}
-				if outcome.Record.Status == "IN_PROGRESS" {
+				if outcome.Record.Status == core.IdempotencyInProgress {
 					return txResult{}, core.ConflictError(
 						fmt.Sprintf("Request for idempotency key %q is still in progress", key),
 						map[string]any{"key": key},
@@ -502,7 +569,7 @@ func ExecuteIdempotentTx[T any](
 			}
 			if _, updErr := tx.Exec(
 				c,
-				"UPDATE argus_idempotency_keys SET status = 'COMPLETED', response_json = $1 WHERE key = $2 AND request_hash = $3",
+				"UPDATE argus_idempotency_keys SET status = 'COMPLETED', response_json = $1 WHERE key = $2 AND request_hash = $3 AND status = 'IN_PROGRESS'",
 				encoded,
 				key,
 				reqHash,

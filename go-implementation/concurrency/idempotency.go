@@ -17,35 +17,21 @@ import (
 )
 
 // IdempotencyStatus represents the lifecycle state of an idempotency record.
-type IdempotencyStatus string
+type IdempotencyStatus = core.IdempotencyStatus
 
 const (
-	IdempotencyInProgress IdempotencyStatus = "IN_PROGRESS"
-	IdempotencyCompleted  IdempotencyStatus = "COMPLETED"
+	IdempotencyInProgress = core.IdempotencyInProgress
+	IdempotencyCompleted  = core.IdempotencyCompleted
 )
 
 // IdempotencyRecord stores key ownership, request hash, and cached response payload.
-type IdempotencyRecord struct {
-	Key             string
-	RequestHash     string
-	Status          IdempotencyStatus
-	ResponsePayload any
-	CreatedAt       time.Time
-	ExpiresAt       time.Time
-}
+type IdempotencyRecord = core.IdempotencyRecord
 
 // AcquireOutcome reports whether the caller acquired the idempotency lock or found an existing record.
-type AcquireOutcome struct {
-	Acquired bool
-	Record   *IdempotencyRecord
-}
+type AcquireOutcome = core.AcquireOutcome
 
 // IdempotencyStore abstracts durable or in-memory idempotency lock persistence.
-type IdempotencyStore interface {
-	TryAcquire(ctx context.Context, key, requestHash string, ttlSeconds float64) (AcquireOutcome, error)
-	Complete(ctx context.Context, key, requestHash string, responsePayload any) error
-	Release(ctx context.Context, key, requestHash string) error
-}
+type IdempotencyStore = core.IdempotencyStore
 
 func validateCanonicalJSONValue(v any) error {
 	if v == nil {
@@ -166,18 +152,24 @@ type InMemoryIdempotencyStore struct {
 	records map[string]*list.Element
 }
 
-// NewInMemoryIdempotencyStore constructs an InMemoryIdempotencyStore.
+const defaultMaxIdempotencyKeys = 10_000
+
+// NewInMemoryIdempotencyStore constructs an InMemoryIdempotencyStore (defaults to 10,000 max keys when maxKeys is nil).
 func NewInMemoryIdempotencyStore(maxKeys *int, clock core.Clock) (*InMemoryIdempotencyStore, error) {
-	if maxKeys != nil && *maxKeys < 1 {
-		return nil, core.ConfigurationError("max_keys must be >= 1 when set", map[string]any{
-			"max_keys": *maxKeys,
-		})
+	resolvedMax := defaultMaxIdempotencyKeys
+	if maxKeys != nil {
+		if *maxKeys < 1 {
+			return nil, core.ConfigurationError("max_keys must be >= 1 when set", map[string]any{
+				"max_keys": *maxKeys,
+			})
+		}
+		resolvedMax = *maxKeys
 	}
 	if clock == nil {
 		clock = core.DefaultClock
 	}
 	return &InMemoryIdempotencyStore{
-		maxKeys: maxKeys,
+		maxKeys: &resolvedMax,
 		clock:   clock,
 		order:   list.New(),
 		records: make(map[string]*list.Element),
@@ -199,6 +191,14 @@ func (s *InMemoryIdempotencyStore) evictIfExpiredLocked(key string, now time.Tim
 }
 
 func (s *InMemoryIdempotencyStore) TryAcquire(_ context.Context, key, requestHash string, ttlSeconds float64) (AcquireOutcome, error) {
+	if key == "" {
+		return AcquireOutcome{}, core.ConfigurationError("Idempotency key must be non-empty", nil)
+	}
+	if math.IsNaN(ttlSeconds) || math.IsInf(ttlSeconds, 0) || ttlSeconds <= 0 {
+		return AcquireOutcome{}, core.ConfigurationError("ttl_seconds must be a finite number > 0", map[string]any{
+			"ttl_seconds": ttlSeconds,
+		})
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -249,7 +249,7 @@ func (s *InMemoryIdempotencyStore) Complete(_ context.Context, key, requestHash 
 		return nil
 	}
 	rec := elem.Value.(*IdempotencyRecord)
-	if rec.RequestHash != requestHash {
+	if rec.RequestHash != requestHash || rec.Status != IdempotencyInProgress {
 		return nil
 	}
 	rec.Status = IdempotencyCompleted
@@ -284,9 +284,6 @@ type IdempotencyExecutor struct {
 func NewIdempotencyExecutor(store IdempotencyStore, ttlSeconds float64, metrics core.Metrics) (*IdempotencyExecutor, error) {
 	if store == nil {
 		return nil, core.ConfigurationError("IdempotencyStore must be non-nil", nil)
-	}
-	if ttlSeconds == 0 {
-		ttlSeconds = 86_400.0
 	}
 	if math.IsNaN(ttlSeconds) || math.IsInf(ttlSeconds, 0) || ttlSeconds <= 0 {
 		return nil, core.ConfigurationError("ttl_seconds must be a finite number > 0", map[string]any{
@@ -342,8 +339,28 @@ func ExecuteIdempotent[T any](
 			)
 		}
 		exec.metrics.Increment("idempotency_replayed_total", 1, nil)
-		typed, _ := outcome.Record.ResponsePayload.(T)
-		return typed, nil
+		if typed, ok := outcome.Record.ResponsePayload.(T); ok {
+			return typed, nil
+		}
+		if outcome.Record.ResponseJSON != nil {
+			var decoded T
+			if unmErr := json.Unmarshal([]byte(*outcome.Record.ResponseJSON), &decoded); unmErr != nil {
+				return zero, core.ConfigurationError("Failed to decode stored idempotency response", map[string]any{
+					"error": unmErr.Error(),
+				})
+			}
+			return decoded, nil
+		}
+		if outcome.Record.ResponsePayload != nil {
+			raw, marErr := json.Marshal(outcome.Record.ResponsePayload)
+			if marErr == nil {
+				var decoded T
+				if unmErr := json.Unmarshal(raw, &decoded); unmErr == nil {
+					return decoded, nil
+				}
+			}
+		}
+		return zero, nil
 	}
 
 	res, fnErr := fn(ctx)
