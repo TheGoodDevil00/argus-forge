@@ -23,9 +23,20 @@ async def session_scope(
     read_only: bool = False,
 ) -> AsyncIterator[AsyncSession]:
     async with session_factory() as session:
-        # Apply isolation_level on the connection before starting the transaction block.
         if isolation_level is not None:
+            # connection(execution_options=...) applies isolation_level before issuing BEGIN and autobegins the session tx.
             await session.connection(execution_options={"isolation_level": str(isolation_level)})
+            try:
+                if read_only:
+                    dialect = session.bind.dialect.name if session.bind is not None else ""
+                    if dialect == "postgresql":
+                        await session.execute(text("SET TRANSACTION READ ONLY"))
+                yield session
+                await session.commit()
+            except BaseException:
+                await session.rollback()
+                raise
+            return
 
         async with session.begin():
             if read_only:
