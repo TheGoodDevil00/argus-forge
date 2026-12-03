@@ -147,24 +147,13 @@ impl<'a> DbTx<'a> {
         params: &[(&(dyn ToSql + Sync), Type)],
     ) -> ArgusResult<u64> {
         if self.disable_prepared_statements {
-            // Execute via unnamed extended protocol using query_typed_raw / query_typed;
-            // for statements without RETURNING, collect row count via simple/execute when needed,
-            // or use query_typed when RETURNING is absent? Wait: query_typed returns Vec<Row>, not rows_affected!
-            // Wait: if a caller needs rows_affected without RETURNING, prepare("") / execute?
-            // Let's use client.prepare_typed(sql, &types) only when prepared statements are enabled,
-            // OR for PgBouncer-safe DML with rows_affected, query_typed_raw's RowStream? RowStream doesn't expose rows_affected in tokio-postgres!
-            // Let's check: when disable_prepared_statements is true, client.query_typed works for RETURNING,
-            // and for non-RETURNING statements where rows_affected is needed, `prepare_typed` + `execute` inside tx + `tx.statement_cache().clear()`?
-            // No: named `prepare_typed` creates `sN` and queues `Close` on drop!
-            // If we need rows_affected in PgBouncer mode, we can use `RETURNING 1` or `batch_execute` or `execute`!
-            // Actually, in PgBouncer >= 1.21 or direct, `execute` works; let's check what happens if we just do `query_typed` for RETURNING or `execute_typed_returning_count`!
-            let _rows = self
-                .tx
+            // Execute via unnamed extended protocol so PgBouncer transaction pooling
+            // never sees server-side prepared statements while still returning row counts.
+            self.tx
                 .client()
-                .query_typed(sql, params)
+                .execute_typed(sql, params)
                 .await
-                .map_err(map_pg_error)?;
-            Ok(0)
+                .map_err(map_pg_error)
         } else {
             let types: Vec<Type> = params.iter().map(|(_, t)| t.clone()).collect();
             let stmt = self
