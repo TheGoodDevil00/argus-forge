@@ -20,7 +20,7 @@ class RateLimitExceededError(TransientError):
         message: str = "Rate limit exceeded",
         *,
         retry_after_seconds: float,
-        key: str ="default",
+        key: str = "default",
     ) -> None:
         #surfaces exact wait hint for retry-after headers or upstream schedulers
         self.retry_after_seconds = retry_after_seconds
@@ -39,7 +39,7 @@ class RateLimitDecision:
 @runtime_checkable
 class RateLimiter(Protocol):
     #non blocking check-and-consume: ideal for API gateways returning 429 immediately
-    async def allow(self, key: str ="default", *, tokens: float = 1.0) -> RateLimitDecision: ...
+    async def allow(self, key: str = "default", *, tokens: float = 1.0) -> RateLimitDecision: ...
 
     #optionally waits until tokens refill or fails fast if deadline is too short
     async def acquire(
@@ -147,11 +147,15 @@ class TokenBucketRateLimiter:
             return
         sleep_task = asyncio.create_task(self._clock.sleep(seconds))
         cancel_task = asyncio.create_task(ctx.wait_canceled())
-        done, pending = await asyncio.wait({sleep_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
-        if sleep_task in done:
+        wait_set: set[asyncio.Task[None]] = {sleep_task, cancel_task}
+        try:
+            done, _ = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in wait_set:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*wait_set, return_exceptions=True)
+        if sleep_task in done and not sleep_task.cancelled():
             await sleep_task
         ctx.check_active(clock=self._clock)
 
