@@ -6,22 +6,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/TheGoodDevil00/argus-forge/go/concurrency"
 	"github.com/TheGoodDevil00/argus-forge/go/core"
 	"github.com/TheGoodDevil00/argus-forge/go/data"
 	"github.com/TheGoodDevil00/argus-forge/go/db"
 	"github.com/TheGoodDevil00/argus-forge/go/db/migrations"
 	"github.com/TheGoodDevil00/argus-forge/go/examples/httpadapter"
 	"github.com/TheGoodDevil00/argus-forge/go/mail"
+	"github.com/TheGoodDevil00/argus-forge/go/resilience"
 	"github.com/TheGoodDevil00/argus-forge/go/testutil"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -344,6 +348,123 @@ func TestOutboxSkipLockedNoDoubleDelivery(t *testing.T) {
 	}
 }
 
+func TestOutboxLeaseExpiryCASBackoffAndDeadLetter(t *testing.T) {
+	engine := newTestEngine(t)
+	ctx := context.Background()
+
+	_, err := db.SessionScope(ctx, engine, db.SessionOptions{}, func(c context.Context, tx pgx.Tx) (struct{}, error) {
+		_, e := tx.Exec(c, "TRUNCATE TABLE argus_outbox_events RESTART IDENTITY")
+		return struct{}{}, e
+	})
+	if err != nil {
+		t.Fatalf("truncate outbox: %v", err)
+	}
+
+	clk := testutil.NewFakeClock(1_700_000_000, false)
+	writer := db.NewOutboxWriter(clk)
+	eventID, err := db.SessionScope(ctx, engine, db.SessionOptions{}, func(c context.Context, tx pgx.Tx) (int64, error) {
+		return writer.Enqueue(c, tx, "go.lifecycle", map[string]any{"order": 42}, db.EnqueueOptions{MaxAttempts: 2})
+	})
+	if err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+
+	backoff, err := resilience.NewFixedBackoff(5.0)
+	if err != nil {
+		t.Fatalf("NewFixedBackoff: %v", err)
+	}
+
+	enteredZombie := make(chan struct{})
+	releaseZombie := make(chan struct{})
+	relayZombie, err := db.NewOutboxRelay(engine, db.OutboxRelayConfig{
+		Name:         "go-zombie",
+		BatchSize:    1,
+		LeaseSeconds: 2.0,
+		Backoff:      backoff,
+		Clock:        clk,
+	})
+	if err != nil {
+		t.Fatalf("NewOutboxRelay zombie: %v", err)
+	}
+	_ = relayZombie.RegisterHandler("go.lifecycle", func(context.Context, db.OutboxEvent) error {
+		close(enteredZombie)
+		<-releaseZombie
+		return nil
+	})
+	zombieDone := make(chan error, 1)
+	go func() {
+		_, rErr := relayZombie.ProcessOnce(ctx)
+		zombieDone <- rErr
+	}()
+	<-enteredZombie
+
+	// Advance past lease so fresh relay reclaims (claim_version 1 -> 2) and hits retryable error.
+	clk.Advance(3.0)
+	var attemptsSeen int
+	relayFresh, err := db.NewOutboxRelay(engine, db.OutboxRelayConfig{
+		Name:         "go-fresh",
+		BatchSize:    1,
+		LeaseSeconds: 2.0,
+		Backoff:      backoff,
+		Clock:        clk,
+	})
+	if err != nil {
+		t.Fatalf("NewOutboxRelay fresh: %v", err)
+	}
+	_ = relayFresh.RegisterHandler("go.lifecycle", func(context.Context, db.OutboxEvent) error {
+		attemptsSeen++
+		return fmt.Errorf("boom-%d", attemptsSeen)
+	})
+	if count, err := relayFresh.ProcessOnce(ctx); err != nil || count != 1 {
+		t.Fatalf("relayFresh attempt 1: count=%d err=%v", count, err)
+	}
+
+	// Release zombie: its stale claim_version=1 finalize must not touch the row.
+	close(releaseZombie)
+	<-zombieDone
+
+	type outboxRowState struct {
+		status  string
+		attempts int
+		cv      int
+		lastErr *string
+	}
+	st1, err := db.SessionScope(ctx, engine, db.SessionOptions{ReadOnly: true}, func(c context.Context, tx pgx.Tx) (outboxRowState, error) {
+		var r outboxRowState
+		qErr := tx.QueryRow(c, "SELECT status, attempts, claim_version FROM argus_outbox_events WHERE id = $1", eventID).Scan(&r.status, &r.attempts, &r.cv)
+		return r, qErr
+	})
+	_ = txQueryCheck(t, err, st1.status, db.OutboxPending, st1.attempts, 1, st1.cv, 2)
+
+	// Before 5s backoff expires, nothing is claimed.
+	clk.Advance(2.0)
+	if count, err := relayFresh.ProcessOnce(ctx); err != nil || count != 0 {
+		t.Fatalf("expected 0 claimed during backoff, got count=%d err=%v", count, err)
+	}
+
+	// After 5s backoff, attempt 2 fails and hits max_attempts=2 -> DEAD_LETTER.
+	clk.Advance(4.0)
+	if count, err := relayFresh.ProcessOnce(ctx); err != nil || count != 1 {
+		t.Fatalf("relayFresh attempt 2: count=%d err=%v", count, err)
+	}
+	st2, err := db.SessionScope(ctx, engine, db.SessionOptions{ReadOnly: true}, func(c context.Context, tx pgx.Tx) (outboxRowState, error) {
+		var r outboxRowState
+		qErr := tx.QueryRow(c, "SELECT status, attempts, last_error FROM argus_outbox_events WHERE id = $1", eventID).Scan(&r.status, &r.attempts, &r.lastErr)
+		return r, qErr
+	})
+	if err != nil || st2.status != string(db.OutboxDeadLetter) || st2.attempts != 2 || st2.lastErr == nil || !strings.Contains(*st2.lastErr, "boom-2") {
+		t.Fatalf("expected DEAD_LETTER attempt=2 last_error=*boom-2*, got %#v err=%v", st2, err)
+	}
+}
+
+func txQueryCheck(t *testing.T, err error, status string, wantStatus db.OutboxStatus, attempts, wantAttempts, cv, wantCV int) struct{} {
+	t.Helper()
+	if err != nil || status != string(wantStatus) || attempts != wantAttempts || cv != wantCV {
+		t.Fatalf("unexpected row state: status=%s attempts=%d cv=%d err=%v", status, attempts, cv, err)
+	}
+	return struct{}{}
+}
+
 func TestPostgresIdempotencyCTEAndExecuteIdempotentTx(t *testing.T) {
 	engine := newTestEngine(t)
 	ctx := context.Background()
@@ -438,6 +559,36 @@ func TestPostgresIdempotencyCTEAndExecuteIdempotentTx(t *testing.T) {
 	if err != nil || len(labels) != 1 || labels[0] != "alpha" {
 		t.Fatalf("expected [alpha], got %v err=%v", labels, err)
 	}
+
+	// Non-default isolation levels on SessionScope and ExecuteIdempotentTx.
+	if isoRes, err := db.SessionScope(ctx, engine, db.SessionOptions{IsolationLevel: db.IsolationSerializable}, func(c context.Context, tx pgx.Tx) (int, error) {
+		var n int
+		return n, tx.QueryRow(c, "SELECT COUNT(*) FROM test_go_idem_tx_items").Scan(&n)
+	}); err != nil || isoRes != 1 {
+		t.Fatalf("SessionScope SERIALIZABLE failed: res=%d err=%v", isoRes, err)
+	}
+	isoTx, err := db.ExecuteIdempotentTx(ctx, engine, "tx-key-iso", map[string]any{"iso": "rr"}, 60, db.IsolationRepeatableRead, nil, nil, fn)
+	if err != nil || isoTx.ID == 0 {
+		t.Fatalf("ExecuteIdempotentTx REPEATABLE READ failed: res=%#v err=%v", isoTx, err)
+	}
+
+	// Flagship cross-module composition: IdempotencyExecutor + PostgresIdempotencyStore directly.
+	execPG, err := concurrency.NewIdempotencyExecutor(store, 60.0, nil)
+	if err != nil {
+		t.Fatalf("NewIdempotencyExecutor(PostgresIdempotencyStore): %v", err)
+	}
+	var extCalls int
+	e1, err := concurrency.ExecuteIdempotent(ctx, execPG, "go-exec-pg-1", map[string]any{"v": 1}, func(context.Context) (int, error) {
+		extCalls++
+		return 77, nil
+	})
+	e2, err2 := concurrency.ExecuteIdempotent(ctx, execPG, "go-exec-pg-1", map[string]any{"v": 1}, func(context.Context) (int, error) {
+		extCalls++
+		return 88, nil
+	})
+	if err != nil || err2 != nil || e1 != 77 || e2 != 77 || extCalls != 1 {
+		t.Fatalf("IdempotencyExecutor + PostgresIdempotencyStore failed: e1=%d e2=%d calls=%d err=%v %v", e1, e2, extCalls, err, err2)
+	}
 }
 
 func TestDeadlockRecovery(t *testing.T) {
@@ -531,15 +682,38 @@ func TestSmtpDeliveryAgainstMailpit(t *testing.T) {
 	}
 	from, _ := mail.NewEmailAddress("noreply@argus-forge.local", nil)
 	to, _ := mail.NewEmailAddress("sink@example.com", nil)
+	subject := fmt.Sprintf("Argus Forge Go Integration %d", time.Now().UnixNano())
 	body := "Hello from Go integration test"
 	res, err := sender.Send(ctx, mail.EmailMessageData{
 		Sender:   from,
 		To:       []mail.EmailAddress{to},
-		Subject:  "Argus Forge Go Integration",
+		Subject:  subject,
 		TextBody: &body,
 	})
 	if err != nil || !res.Sent || res.MessageID == nil {
 		t.Fatalf("sender.Send failed: res=%#v err=%v", res, err)
+	}
+
+	mailpitHTTP := os.Getenv("ARGUS_TEST_MAILPIT_HTTP")
+	if mailpitHTTP == "" {
+		mailpitHTTP = "http://localhost:8025"
+	}
+	var found bool
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !found {
+		httpResp, httpErr := http.Get(strings.TrimRight(mailpitHTTP, "/") + "/api/v1/messages")
+		if httpErr == nil {
+			raw, _ := io.ReadAll(httpResp.Body)
+			_ = httpResp.Body.Close()
+			if strings.Contains(string(raw), subject) {
+				found = true
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !found {
+		t.Fatalf("expected Mailpit HTTP inbox %s to contain subject %q", mailpitHTTP, subject)
 	}
 }
 

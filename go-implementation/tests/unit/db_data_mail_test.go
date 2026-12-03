@@ -2,7 +2,6 @@ package unit_test
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -172,7 +171,7 @@ func TestGoStrictZeroValueValidationAndPipelineAbort(t *testing.T) {
 	}()
 	select {
 	case runErr := <-done:
-		if !errors.Is(runErr, runErr) || !core.HasCode(runErr, core.CodeExternalDependency) {
+		if runErr == nil || !core.HasCode(runErr, core.CodeExternalDependency) {
 			t.Fatalf("expected ExternalDependency error, got %v", runErr)
 		}
 	case <-time.After(500 * time.Millisecond):
