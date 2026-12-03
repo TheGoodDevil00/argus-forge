@@ -1,0 +1,12 @@
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+
+WORKDIR /workspace
+COPY python/pyproject.toml python/README.md /workspace/python/
+COPY LICENSE /workspace/LICENSE
+COPY python/src /workspace/python/src
+
+WORKDIR /workspace/python
+RUN uv sync --no-dev && uv pip install --python .venv/bin/python "uvicorn[standard]>=0.34.0"
+COPY benchmarks/http_bench_server.py /workspace/benchmarks/http_bench_server.py
+
+ENTRYPOINT ["/workspace/python/.venv/bin/uvicorn", "http_bench_server:app", "--app-dir", "/workspace/benchmarks", "--host", "0.0.0.0", "--port", "9000", "--workers", "2", "--loop", "uvloop", "--http", "httptools", "--no-access-log", "--backlog", "2048"]

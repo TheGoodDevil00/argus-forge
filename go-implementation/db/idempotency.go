@@ -1,0 +1,526 @@
+package db
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"reflect"
+	"sync"
+	"time"
+
+	"github.com/TheGoodDevil00/argus-forge/go/core"
+	"github.com/jackc/pgx/v5"
+)
+
+// PgIdempotencyRecord represents a stored Postgres idempotency key row.
+type PgIdempotencyRecord struct {
+	Key          string
+	RequestHash  string
+	Status       string
+	ResponseJSON *string
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
+}
+
+// PgAcquireOutcome represents the result of PostgresIdempotencyStore.TryAcquire.
+type PgAcquireOutcome struct {
+	Acquired bool
+	Record   *PgIdempotencyRecord
+}
+
+func validateCanonicalJSON(v any) error {
+	if v == nil {
+		return nil
+	}
+	switch x := v.(type) {
+	case bool, string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return nil
+	case float32:
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return core.ConfigurationError("Idempotency payload must be strict JSON serializable", nil)
+		}
+		return nil
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return core.ConfigurationError("Idempotency payload must be strict JSON serializable", nil)
+		}
+		return nil
+	case json.Number:
+		f, err := x.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return core.ConfigurationError("Idempotency payload must be strict JSON serializable", nil)
+		}
+		return nil
+	case map[string]any:
+		for _, val := range x {
+			if err := validateCanonicalJSON(val); err != nil {
+				return err
+			}
+		}
+		return nil
+	case []any:
+		for _, elem := range x {
+			if err := validateCanonicalJSON(elem); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if rv.IsNil() {
+			return nil
+		}
+		return validateCanonicalJSON(rv.Elem().Interface())
+	case reflect.Slice, reflect.Array:
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			return core.ConfigurationError("Idempotency payload must be strict JSON serializable", nil)
+		}
+		for i := 0; i < rv.Len(); i++ {
+			if err := validateCanonicalJSON(rv.Index(i).Interface()); err != nil {
+				return err
+			}
+		}
+		return nil
+	case reflect.Map:
+		if rv.Type().Key().Kind() != reflect.String {
+			return core.ConfigurationError("Idempotency payload must be strict JSON serializable", nil)
+		}
+		iter := rv.MapRange()
+		for iter.Next() {
+			if err := validateCanonicalJSON(iter.Value().Interface()); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return core.ConfigurationError("Idempotency payload must be strict JSON serializable", nil)
+	}
+}
+
+type pooledDBJSON struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
+var dbJSONPool = sync.Pool{
+	New: func() any {
+		p := &pooledDBJSON{}
+		p.enc = json.NewEncoder(&p.buf)
+		p.enc.SetEscapeHTML(false)
+		return p
+	},
+}
+
+func canonicalRequestHash(payload any) (string, error) {
+	if err := validateCanonicalJSON(payload); err != nil {
+		return "", err
+	}
+	p := dbJSONPool.Get().(*pooledDBJSON)
+	p.buf.Reset()
+	if err := p.enc.Encode(payload); err != nil {
+		if p.buf.Cap() <= 64*1024 {
+			dbJSONPool.Put(p)
+		}
+		return "", core.ConfigurationError("Idempotency request_payload must be canonical JSON serializable", map[string]any{
+			"error": err.Error(),
+		})
+	}
+	raw := bytes.TrimSuffix(p.buf.Bytes(), []byte{'\n'})
+	sum := sha256.Sum256(raw)
+	if p.buf.Cap() <= 64*1024 {
+		dbJSONPool.Put(p)
+	}
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func validateResponseFloats(v any) error {
+	if v == nil {
+		return nil
+	}
+	switch x := v.(type) {
+	case float32:
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return core.ConfigurationError("Idempotency response_payload must be strict JSON serializable", nil)
+		}
+		return nil
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return core.ConfigurationError("Idempotency response_payload must be strict JSON serializable", nil)
+		}
+		return nil
+	case map[string]any:
+		for _, val := range x {
+			if err := validateResponseFloats(val); err != nil {
+				return err
+			}
+		}
+		return nil
+	case []any:
+		for _, elem := range x {
+			if err := validateResponseFloats(elem); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if rv.IsNil() {
+			return nil
+		}
+		return validateResponseFloats(rv.Elem().Interface())
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < rv.Len(); i++ {
+			if err := validateResponseFloats(rv.Index(i).Interface()); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		iter := rv.MapRange()
+		for iter.Next() {
+			if err := validateResponseFloats(iter.Value().Interface()); err != nil {
+				return err
+			}
+		}
+	case reflect.Struct:
+		for i := 0; i < rv.NumField(); i++ {
+			f := rv.Field(i)
+			if f.CanInterface() {
+				if err := validateResponseFloats(f.Interface()); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func serializeResponseJSON(payload any) (string, error) {
+	if err := validateResponseFloats(payload); err != nil {
+		return "", err
+	}
+	p := dbJSONPool.Get().(*pooledDBJSON)
+	p.buf.Reset()
+	if err := p.enc.Encode(payload); err != nil {
+		if p.buf.Cap() <= 64*1024 {
+			dbJSONPool.Put(p)
+		}
+		return "", core.ConfigurationError("Idempotency response_payload must be strict JSON serializable", map[string]any{
+			"error": err.Error(),
+		})
+	}
+	out := string(bytes.TrimSuffix(p.buf.Bytes(), []byte{'\n'}))
+	if p.buf.Cap() <= 64*1024 {
+		dbJSONPool.Put(p)
+	}
+	return out, nil
+}
+
+const acquireOrGetIdempotencySQL = `
+WITH upsert AS (
+    INSERT INTO argus_idempotency_keys (key, request_hash, status, response_json, created_at, expires_at)
+    VALUES ($1, $2, 'IN_PROGRESS', NULL, $3, $4)
+    ON CONFLICT (key) DO UPDATE
+    SET request_hash = EXCLUDED.request_hash,
+        status = EXCLUDED.status,
+        response_json = NULL,
+        created_at = EXCLUDED.created_at,
+        expires_at = EXCLUDED.expires_at
+    WHERE argus_idempotency_keys.expires_at <= $3
+    RETURNING true AS acquired, key, request_hash, status, response_json, created_at, expires_at
+)
+SELECT acquired, key, request_hash, status, response_json, created_at, expires_at FROM upsert
+UNION ALL
+SELECT false AS acquired, key, request_hash, status, response_json, created_at, expires_at
+FROM argus_idempotency_keys
+WHERE key = $1 AND NOT EXISTS (SELECT 1 FROM upsert)
+`
+
+const selectIdempotencyKeySQL = `
+SELECT key, request_hash, status, response_json, created_at, expires_at
+FROM argus_idempotency_keys
+WHERE key = $1
+`
+
+func acquireInTx(ctx context.Context, tx pgx.Tx, timeoutSQL, key, requestHash string, now, expiresAt time.Time, canReselect bool) (*PgAcquireOutcome, error) {
+	var acquired bool
+	var rec PgIdempotencyRecord
+	var err error
+	if timeoutSQL != "" {
+		// Pipeline PgBouncer per-tx set_config alongside the acquire CTE in 1 round-trip.
+		var batch pgx.Batch
+		batch.Queue(timeoutSQL)
+		batch.Queue(acquireOrGetIdempotencySQL, key, requestHash, now, expiresAt)
+		br := tx.SendBatch(ctx, &batch)
+		if _, tErr := br.Exec(); tErr != nil {
+			_ = br.Close()
+			return nil, tErr
+		}
+		err = br.QueryRow().Scan(
+			&acquired,
+			&rec.Key,
+			&rec.RequestHash,
+			&rec.Status,
+			&rec.ResponseJSON,
+			&rec.CreatedAt,
+			&rec.ExpiresAt,
+		)
+		closeErr := br.Close()
+		if err == nil && closeErr != nil {
+			err = closeErr
+		}
+	} else {
+		err = tx.QueryRow(ctx, acquireOrGetIdempotencySQL, key, requestHash, now, expiresAt).Scan(
+			&acquired,
+			&rec.Key,
+			&rec.RequestHash,
+			&rec.Status,
+			&rec.ResponseJSON,
+			&rec.CreatedAt,
+			&rec.ExpiresAt,
+		)
+	}
+	if err == nil {
+		return &PgAcquireOutcome{Acquired: acquired, Record: &rec}, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if !canReselect {
+		return nil, nil
+	}
+	// Under READ COMMITTED, re-read immediately inside the same session after peer commit.
+	var fb PgIdempotencyRecord
+	fbErr := tx.QueryRow(ctx, selectIdempotencyKeySQL, key).Scan(
+		&fb.Key,
+		&fb.RequestHash,
+		&fb.Status,
+		&fb.ResponseJSON,
+		&fb.CreatedAt,
+		&fb.ExpiresAt,
+	)
+	if fbErr == nil {
+		return &PgAcquireOutcome{Acquired: false, Record: &fb}, nil
+	}
+	if errors.Is(fbErr, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return nil, fbErr
+}
+
+// PostgresIdempotencyStore provides CTE-backed 2-phase idempotency storage in PostgreSQL.
+type PostgresIdempotencyStore struct {
+	engine *DatabaseEngine
+	clock  core.Clock
+}
+
+// NewPostgresIdempotencyStore creates a PostgresIdempotencyStore.
+func NewPostgresIdempotencyStore(engine *DatabaseEngine, clock core.Clock) (*PostgresIdempotencyStore, error) {
+	if engine == nil {
+		return nil, core.ConfigurationError("DatabaseEngine must be non-nil", nil)
+	}
+	if clock == nil {
+		clock = core.DefaultClock
+	}
+	return &PostgresIdempotencyStore{engine: engine, clock: clock}, nil
+}
+
+// TryAcquire attempts to acquire an idempotency key, reclaiming expired rows inline.
+func (s *PostgresIdempotencyStore) TryAcquire(ctx context.Context, key, requestHash string, ttlSeconds float64) (PgAcquireOutcome, error) {
+	if key == "" {
+		return PgAcquireOutcome{}, core.ConfigurationError("Idempotency key must be non-empty", nil)
+	}
+	for range 5 {
+		now := s.clock.UTCNow()
+		expiresAt := now.Add(time.Duration(ttlSeconds * float64(time.Second)))
+		outcome, err := sessionScopeWithTimeoutMode(ctx, s.engine, SessionOptions{}, false, func(c context.Context, tx pgx.Tx) (*PgAcquireOutcome, error) {
+			return acquireInTx(c, tx, s.engine.PgBouncerTimeoutSQL(), key, requestHash, now, expiresAt, true)
+		})
+		if err != nil {
+			return PgAcquireOutcome{}, err
+		}
+		if outcome != nil {
+			return *outcome, nil
+		}
+	}
+	return PgAcquireOutcome{}, core.ConflictError("Unable to acquire idempotency key after concurrent contention", map[string]any{
+		"key": key,
+	})
+}
+
+// Complete persists the completed JSON response for key + requestHash.
+func (s *PostgresIdempotencyStore) Complete(ctx context.Context, key, requestHash string, responsePayload any) error {
+	encoded, err := serializeResponseJSON(responsePayload)
+	if err != nil {
+		return err
+	}
+	_, err = SessionScope(ctx, s.engine, SessionOptions{}, func(c context.Context, tx pgx.Tx) (struct{}, error) {
+		_, execErr := tx.Exec(
+			c,
+			"UPDATE argus_idempotency_keys SET status = 'COMPLETED', response_json = $1 WHERE key = $2 AND request_hash = $3",
+			encoded,
+			key,
+			requestHash,
+		)
+		return struct{}{}, execErr
+	})
+	return err
+}
+
+// Release removes an IN_PROGRESS lock when the caller aborts/fails.
+func (s *PostgresIdempotencyStore) Release(ctx context.Context, key, requestHash string) error {
+	_, err := SessionScope(ctx, s.engine, SessionOptions{}, func(c context.Context, tx pgx.Tx) (struct{}, error) {
+		_, execErr := tx.Exec(
+			c,
+			"DELETE FROM argus_idempotency_keys WHERE key = $1 AND request_hash = $2 AND status = 'IN_PROGRESS'",
+			key,
+			requestHash,
+		)
+		return struct{}{}, execErr
+	})
+	return err
+}
+
+// CleanupExpired deletes up to batchSize expired keys out-of-band.
+func (s *PostgresIdempotencyStore) CleanupExpired(ctx context.Context, batchSize int) (int64, error) {
+	if batchSize < 1 {
+		return 0, core.ConfigurationError("batch_size must be >= 1", map[string]any{"batch_size": batchSize})
+	}
+	now := s.clock.UTCNow()
+	return SessionScope(ctx, s.engine, SessionOptions{}, func(c context.Context, tx pgx.Tx) (int64, error) {
+		tag, err := tx.Exec(
+			c,
+			`DELETE FROM argus_idempotency_keys WHERE key IN (
+				SELECT key FROM argus_idempotency_keys WHERE expires_at <= $1 LIMIT $2
+			)`,
+			now,
+			batchSize,
+		)
+		if err != nil {
+			return 0, err
+		}
+		return tag.RowsAffected(), nil
+	})
+}
+
+// ExecuteIdempotentTx runs DB-only mutations + outbox writes in a single atomic transaction guarded by Postgres idempotency.
+func ExecuteIdempotentTx[T any](
+	ctx context.Context,
+	engine *DatabaseEngine,
+	key string,
+	requestPayload any,
+	ttlSeconds float64,
+	isolation IsolationLevel,
+	clock core.Clock,
+	metrics core.Metrics,
+	fn func(context.Context, pgx.Tx) (T, error),
+) (T, error) {
+	var zero T
+	if key == "" {
+		return zero, core.ConfigurationError("Idempotency key must be non-empty", nil)
+	}
+	if ttlSeconds == 0 {
+		ttlSeconds = 86_400.0
+	}
+	if math.IsNaN(ttlSeconds) || math.IsInf(ttlSeconds, 0) || ttlSeconds <= 0 {
+		return zero, core.ConfigurationError("ttl_seconds must be a finite number > 0", map[string]any{
+			"ttl_seconds": ttlSeconds,
+		})
+	}
+	if clock == nil {
+		clock = core.DefaultClock
+	}
+	if metrics == nil {
+		metrics = core.DefaultNoopMetrics
+	}
+
+	reqHash, err := canonicalRequestHash(requestPayload)
+	if err != nil {
+		return zero, err
+	}
+	canReselect := isolation == "" || isolation == IsolationReadCommitted
+
+	type txResult struct {
+		done  bool
+		value T
+	}
+
+	for range 5 {
+		now := clock.UTCNow()
+		expiresAt := now.Add(time.Duration(ttlSeconds * float64(time.Second)))
+
+		res, txErr := sessionScopeWithTimeoutMode(ctx, engine, SessionOptions{IsolationLevel: isolation}, false, func(c context.Context, tx pgx.Tx) (txResult, error) {
+			outcome, acqErr := acquireInTx(c, tx, engine.PgBouncerTimeoutSQL(), key, reqHash, now, expiresAt, canReselect)
+			if acqErr != nil {
+				return txResult{}, acqErr
+			}
+			if outcome == nil {
+				return txResult{done: false}, nil
+			}
+			if !outcome.Acquired {
+				if outcome.Record.RequestHash != reqHash {
+					metrics.Increment("idempotency_conflict_total", 1, nil)
+					return txResult{}, core.IdempotencyConflictError(
+						fmt.Sprintf("Idempotency key %q already used with a different payload", key),
+						map[string]any{"key": key},
+					)
+				}
+				if outcome.Record.Status == "IN_PROGRESS" {
+					return txResult{}, core.ConflictError(
+						fmt.Sprintf("Request for idempotency key %q is still in progress", key),
+						map[string]any{"key": key},
+					)
+				}
+				var replayed T
+				if outcome.Record.ResponseJSON != nil {
+					if unmErr := json.Unmarshal([]byte(*outcome.Record.ResponseJSON), &replayed); unmErr != nil {
+						return txResult{}, core.ConfigurationError("Failed to decode stored idempotency response", map[string]any{
+							"error": unmErr.Error(),
+						})
+					}
+				}
+				metrics.Increment("idempotency_replayed_total", 1, nil)
+				return txResult{done: true, value: replayed}, nil
+			}
+
+			val, fnErr := fn(c, tx)
+			if fnErr != nil {
+				return txResult{}, fnErr
+			}
+			encoded, serErr := serializeResponseJSON(val)
+			if serErr != nil {
+				return txResult{}, serErr
+			}
+			if _, updErr := tx.Exec(
+				c,
+				"UPDATE argus_idempotency_keys SET status = 'COMPLETED', response_json = $1 WHERE key = $2 AND request_hash = $3",
+				encoded,
+				key,
+				reqHash,
+			); updErr != nil {
+				return txResult{}, updErr
+			}
+			metrics.Increment("idempotency_executed_total", 1, nil)
+			return txResult{done: true, value: val}, nil
+		})
+		if txErr != nil {
+			return zero, txErr
+		}
+		if res.done {
+			return res.value, nil
+		}
+	}
+
+	return zero, core.ConflictError("Unable to acquire idempotency key after concurrent contention", map[string]any{
+		"key": key,
+	})
+}

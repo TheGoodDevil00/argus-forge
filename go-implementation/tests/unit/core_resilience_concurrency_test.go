@@ -1,0 +1,187 @@
+package unit_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/TheGoodDevil00/argus-forge/go/concurrency"
+	"github.com/TheGoodDevil00/argus-forge/go/core"
+	"github.com/TheGoodDevil00/argus-forge/go/resilience"
+	"github.com/TheGoodDevil00/argus-forge/go/testutil"
+)
+
+func TestCoreContextLifecycleLoggingAndSettings(t *testing.T) {
+	clk := testutil.NewFakeClock(10.0, true)
+	timeout := 5.0
+	op, err := core.CreateOperationContext("req-123", &timeout, clk)
+	if err != nil {
+		t.Fatalf("CreateOperationContext: %v", err)
+	}
+	child, err := op.WithTimeout(10.0, clk)
+	if err != nil {
+		t.Fatalf("WithTimeout: %v", err)
+	}
+	if *child.RemainingSeconds(clk) != 5.0 {
+		t.Fatalf("child deadline should stay clamped to parent 5.0, got %v", *child.RemainingSeconds(clk))
+	}
+	child2, _ := op.WithTimeout(2.0, clk)
+	if *child2.RemainingSeconds(clk) != 2.0 {
+		t.Fatalf("child2 deadline should shrink to 2.0, got %v", *child2.RemainingSeconds(clk))
+	}
+
+	var buf strings.Builder
+	logger := core.NewJsonLogger(core.LoggerConfig{
+		Name:        "test",
+		Level:       core.LevelInfo,
+		Service:     "svc",
+		Environment: "test",
+		Writer:      &buf,
+		Clock:       clk,
+	})
+	ctx := core.WithOperationContext(context.Background(), op)
+	logger.Error(ctx, "boom", map[string]any{"k": "v"}, core.NotFoundError("missing", map[string]any{"id": 7}))
+
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(buf.String())), &decoded); err != nil {
+		t.Fatalf("invalid json log: %v", err)
+	}
+	if decoded["correlation_id"] != "req-123" || decoded["level"] != "ERROR" {
+		t.Fatalf("unexpected log record: %#v", decoded)
+	}
+	errMap := decoded["error"].(map[string]any)
+	if errMap["error_code"] != "NOT_FOUND" {
+		t.Fatalf("expected NOT_FOUND error_code, got %#v", errMap)
+	}
+
+	sec := core.NewSecretStr("top-secret")
+	if sec.String() != "***" || sec.SecretValue() != "top-secret" {
+		t.Fatalf("SecretStr masking broken")
+	}
+
+	env := map[string]string{
+		"ARGUS_SERVICE_NAME":            "orders",
+		"ARGUS_ENVIRONMENT":             "prod",
+		"ARGUS_LOG_LEVEL":               "warning",
+		"ARGUS_DEFAULT_TIMEOUT_SECONDS": "12.5",
+	}
+	cfg, err := core.CoreSettingsFromEnv(env, "")
+	if err != nil || cfg.LogLevel != "WARNING" || cfg.DefaultTimeoutSeconds != 12.5 {
+		t.Fatalf("CoreSettingsFromEnv failed: %#v, %v", cfg, err)
+	}
+}
+
+type fakeLifecycle struct {
+	name      string
+	startErr  error
+	started   bool
+	stopped   bool
+	stopOrder *[]string
+}
+
+func (f *fakeLifecycle) Name() string { return f.name }
+func (f *fakeLifecycle) Start(context.Context) error {
+	if f.startErr != nil {
+		return f.startErr
+	}
+	f.started = true
+	return nil
+}
+func (f *fakeLifecycle) Stop(context.Context) error {
+	f.stopped = true
+	*f.stopOrder = append(*f.stopOrder, f.name)
+	return nil
+}
+func (f *fakeLifecycle) HealthCheck(context.Context) core.HealthReport {
+	return core.NewHealthReport(f.name, core.HealthHealthy, nil)
+}
+
+func TestLifecycleManagerRollbackAndLIFO(t *testing.T) {
+	var order []string
+	a := &fakeLifecycle{name: "a", stopOrder: &order}
+	b := &fakeLifecycle{name: "b", stopOrder: &order}
+	c := &fakeLifecycle{name: "c", startErr: errors.New("boot fail"), stopOrder: &order}
+
+	lm, err := core.NewLifecycleManager([]core.Lifecycle{a, b, c}, nil, nil)
+	if err != nil {
+		t.Fatalf("NewLifecycleManager: %v", err)
+	}
+	if err := lm.StartAll(context.Background()); err == nil {
+		t.Fatalf("expected startup failure")
+	}
+	if len(order) != 2 || order[0] != "b" || order[1] != "a" {
+		t.Fatalf("expected LIFO rollback [b, a], got %v", order)
+	}
+}
+
+func TestRetryAndTimeoutAndSingleFlightAndIdempotency(t *testing.T) {
+	clk := testutil.NewFakeClock(0, false)
+	metrics := testutil.NewFakeMetrics()
+	backoff, _ := resilience.NewFixedBackoff(0.1)
+	policy, _ := resilience.NewRetryPolicy(3, backoff, nil, clk, metrics, nil)
+
+	attempts := 0
+	res, err := resilience.RetryExecute(context.Background(), policy, nil, func(context.Context) (string, error) {
+		attempts++
+		if attempts < 3 {
+			return "", core.TransientError("blip", nil)
+		}
+		return "ok", nil
+	})
+	if err != nil || res != "ok" || attempts != 3 {
+		t.Fatalf("RetryExecute failed: res=%q err=%v attempts=%d", res, err, attempts)
+	}
+
+	// SingleFlight coalescing
+	sf := concurrency.NewSingleFlight("sf", metrics)
+	var execs atomic.Int32
+	gate := make(chan struct{})
+	done := make(chan concurrency.SingleFlightResult[int], 5)
+	for range 5 {
+		go func() {
+			r, _ := concurrency.CallSingleFlightDetailed(context.Background(), sf, "k", func(context.Context) (int, error) {
+				execs.Add(1)
+				<-gate
+				return 42, nil
+			})
+			done <- r
+		}()
+	}
+	time.Sleep(15 * time.Millisecond)
+	close(gate)
+	for range 5 {
+		r := <-done
+		if r.Value != 42 || !r.Shared {
+			t.Fatalf("unexpected SingleFlightResult: %#v", r)
+		}
+	}
+	if execs.Load() != 1 {
+		t.Fatalf("expected 1 leader execution, got %d", execs.Load())
+	}
+
+	// In-memory 2-phase IdempotencyExecutor
+	store, _ := concurrency.NewInMemoryIdempotencyStore(nil, clk)
+	exec, _ := concurrency.NewIdempotencyExecutor(store, 60.0, metrics)
+	var calls int
+	out1, err := concurrency.ExecuteIdempotent(context.Background(), exec, "k1", map[string]any{"a": 1}, func(context.Context) (int, error) {
+		calls++
+		return 99, nil
+	})
+	out2, err2 := concurrency.ExecuteIdempotent(context.Background(), exec, "k1", map[string]any{"a": 1}, func(context.Context) (int, error) {
+		calls++
+		return 100, nil
+	})
+	if err != nil || err2 != nil || out1 != 99 || out2 != 99 || calls != 1 {
+		t.Fatalf("idempotency replay failed: out1=%d out2=%d calls=%d err=%v %v", out1, out2, calls, err, err2)
+	}
+	_, errConflict := concurrency.ExecuteIdempotent(context.Background(), exec, "k1", map[string]any{"a": 2}, func(context.Context) (int, error) {
+		return 0, nil
+	})
+	if !core.HasCode(errConflict, core.CodeIdempotencyConflict) {
+		t.Fatalf("expected IdempotencyConflictError, got %v", errConflict)
+	}
+}
