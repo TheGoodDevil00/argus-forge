@@ -189,6 +189,10 @@ async def paginate_keyset(
         raise ConfigurationError("limit must be >= 1", details={"limit": limit})
     if not order_columns:
         raise ConfigurationError("order_columns must include at least one column (and ideally a unique tie-breaker)")
+    if getattr(stmt, "_order_by_clauses", ()):
+        raise ConfigurationError(
+            "stmt passed to paginate_keyset must not include an existing ORDER BY clause; pass order_columns instead"
+        )
 
     specs = [
         item if isinstance(item, OrderSpec) else OrderSpec(column=item, direction=direction)

@@ -20,6 +20,7 @@ from argus_forge.db.pagination import (
     _build_lexicographic_seek,
     decode_cursor,
     encode_cursor,
+    paginate_keyset,
 )
 from argus_forge.db.routing import ReadWriteRouter, ReplicaEndpoint
 from argus_forge.db.tx_retry import extract_sqlstate, is_retryable_db_error
@@ -249,3 +250,48 @@ async def test_outbox_writer_rejects_nan_payload() -> None:
     writer = OutboxWriter()
     with pytest.raises(ConfigurationError):
         await writer.enqueue(DummySession(), topic="orders", payload={"bad": float("nan")})  # type: ignore[arg-type]
+
+
+async def test_paginate_keyset_rejects_pre_ordered_statement() -> None:
+    class DummySession:
+        async def execute(self, stmt) -> None:  # type: ignore[no-untyped-def]
+            raise AssertionError("execute must not run")
+
+    stmt = select(column("id")).order_by(column("id").asc())
+    with pytest.raises(ConfigurationError, match="must not include an existing ORDER BY"):
+        await paginate_keyset(
+            DummySession(),  # type: ignore[arg-type]
+            stmt,
+            order_columns=[OrderSpec(column("id"), CursorDirection.ASC)],
+            extract_cursor_values=lambda row: [row],
+            limit=10,
+        )
+
+
+async def test_read_write_router_probe_timeout_isolates_hung_replica() -> None:
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def make_session(label: str):  # type: ignore[no-untyped-def]
+        yield label
+
+    primary = object()
+    rep_ok = ReplicaEndpoint("ok", session_factory=lambda: make_session("ok"))  # type: ignore[arg-type]
+    rep_hung = ReplicaEndpoint("hung", session_factory=lambda: make_session("hung"))  # type: ignore[arg-type]
+    router = ReadWriteRouter(
+        primary,  # type: ignore[arg-type]
+        replicas=[rep_ok, rep_hung],
+        probe_timeout_seconds=0.05,
+    )
+
+    async def probe(session: object) -> float:
+        if session == "hung":
+            await asyncio.sleep(5.0)
+        return 0.05
+
+    res = await router.probe_replicas(lag_probe=probe)
+    assert res["ok"] is True
+    assert res["hung"] is False
+    assert rep_ok.healthy is True
+    assert rep_hung.healthy is False

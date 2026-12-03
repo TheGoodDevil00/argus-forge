@@ -1,6 +1,7 @@
 # Primary/replica read-write routing with lag awareness, live health probing, and bounded primary stickiness.
 from __future__ import annotations
 
+import asyncio
 import math
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -43,6 +44,7 @@ class ReadWriteRouter:
         max_replica_lag_seconds: float = 2.0,
         sticky_primary_seconds: float = 2.0,
         max_sticky_keys: int = 10_000,
+        probe_timeout_seconds: float = 2.0,
         clock: Clock = DEFAULT_CLOCK,
         metrics: Metrics = NOOP_METRICS,
     ) -> None:
@@ -52,12 +54,15 @@ class ReadWriteRouter:
             raise ConfigurationError("sticky_primary_seconds must be >= 0")
         if max_sticky_keys < 1:
             raise ConfigurationError("max_sticky_keys must be >= 1")
+        if not math.isfinite(probe_timeout_seconds) or probe_timeout_seconds <= 0:
+            raise ConfigurationError("probe_timeout_seconds must be a finite number > 0")
 
         self._primary = primary
         self._replicas = list(replicas)
         self._max_lag = max_replica_lag_seconds
         self._sticky_window = sticky_primary_seconds
         self._max_sticky_keys = max_sticky_keys
+        self._probe_timeout_seconds = probe_timeout_seconds
         self._clock = clock
         self._metrics = metrics
         self._rr_cursor = 0
@@ -98,11 +103,12 @@ class ReadWriteRouter:
         status: dict[str, bool] = {}
         for replica in self._replicas:
             try:
-                async with replica.session_factory() as session:
-                    if lag_probe is not None:
-                        replica.lag_seconds = max(0.0, await lag_probe(session))
-                    else:
-                        await session.execute(text("SELECT 1"))
+                async with asyncio.timeout(self._probe_timeout_seconds):
+                    async with replica.session_factory() as session:
+                        if lag_probe is not None:
+                            replica.lag_seconds = max(0.0, await lag_probe(session))
+                        else:
+                            await session.execute(text("SELECT 1"))
                 replica.healthy = True
             except Exception:
                 replica.healthy = False
