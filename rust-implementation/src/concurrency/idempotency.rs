@@ -3,67 +3,15 @@ use std::future::Future;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::Duration as ChronoDuration;
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::core::clock::{Clock, default_clock};
 use crate::core::errors::{ArgusError, ArgusResult};
 use crate::core::metrics::{Metrics, noop_metrics};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum IdempotencyStatus {
-    InProgress,
-    Completed,
-}
-
-impl IdempotencyStatus {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::InProgress => "IN_PROGRESS",
-            Self::Completed => "COMPLETED",
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct IdempotencyRecord {
-    pub key: String,
-    pub request_hash: String,
-    pub status: IdempotencyStatus,
-    pub response_payload: Option<Value>,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone)]
-pub struct AcquireOutcome {
-    pub acquired: bool,
-    pub record: Option<IdempotencyRecord>,
-}
-
-#[async_trait]
-pub trait IdempotencyStore: Send + Sync {
-    async fn try_acquire(
-        &self,
-        key: &str,
-        request_hash: &str,
-        ttl_seconds: f64,
-    ) -> ArgusResult<AcquireOutcome>;
-
-    async fn complete(
-        &self,
-        key: &str,
-        request_hash: &str,
-        response_payload: Value,
-    ) -> ArgusResult<()>;
-
-    async fn release(&self, key: &str, request_hash: &str) -> ArgusResult<()>;
-}
+pub use crate::core::{AcquireOutcome, IdempotencyRecord, IdempotencyStatus, IdempotencyStore};
 
 fn write_canonical_json(value: &Value, buf: &mut Vec<u8>) -> ArgusResult<()> {
     match value {
@@ -167,6 +115,18 @@ struct InMemoryState {
     seq: u64,
 }
 
+impl InMemoryState {
+    fn compact_order_if_needed(&mut self, max_keys: Option<usize>) {
+        if let Some(limit) = max_keys
+            && self.order.len() > limit.saturating_mul(2).max(4)
+        {
+            let records = &self.records;
+            self.order
+                .retain(|(k, s)| records.get(k).is_some_and(|e| e.seq == *s));
+        }
+    }
+}
+
 /// Thread-safe, LRU-bounded in-memory [`IdempotencyStore`] for unit tests and local execution.
 pub struct InMemoryIdempotencyStore {
     max_keys: Option<usize>,
@@ -206,6 +166,12 @@ impl IdempotencyStore for InMemoryIdempotencyStore {
             return Err(ArgusError::configuration(
                 "Idempotency key must be non-empty",
             ));
+        }
+        if !ttl_seconds.is_finite() || ttl_seconds <= 0.0 {
+            return Err(
+                ArgusError::configuration("ttl_seconds must be a finite number > 0")
+                    .with_detail("ttl_seconds", json!(ttl_seconds)),
+            );
         }
         let now = self.clock.utc_now();
         let mut st = self.state.lock();
@@ -261,6 +227,7 @@ impl IdempotencyStore for InMemoryIdempotencyStore {
             },
         );
         st.order.push_back((key.to_owned(), seq));
+        st.compact_order_if_needed(self.max_keys);
         Ok(AcquireOutcome {
             acquired: true,
             record: Some(record),
@@ -276,16 +243,21 @@ impl IdempotencyStore for InMemoryIdempotencyStore {
         let mut st = self.state.lock();
         st.seq = st.seq.wrapping_add(1);
         let seq = st.seq;
-        let Some(entry) = st.records.get_mut(key) else {
-            return Ok(());
+        let updated = if let Some(entry) = st.records.get_mut(key)
+            && entry.record.request_hash == request_hash
+            && entry.record.status == IdempotencyStatus::InProgress
+        {
+            entry.record.status = IdempotencyStatus::Completed;
+            entry.record.response_payload = Some(response_payload);
+            entry.seq = seq;
+            true
+        } else {
+            false
         };
-        if entry.record.request_hash != request_hash {
-            return Ok(());
+        if updated {
+            st.order.push_back((key.to_owned(), seq));
+            st.compact_order_if_needed(self.max_keys);
         }
-        entry.record.status = IdempotencyStatus::Completed;
-        entry.record.response_payload = Some(response_payload);
-        entry.seq = seq;
-        st.order.push_back((key.to_owned(), seq));
         Ok(())
     }
 
