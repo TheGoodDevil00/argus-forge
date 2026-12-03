@@ -54,8 +54,9 @@ async def bulk_insert_chunks(
 
     total = 0
     for chunk in _chunked(_with_first(), eff_size):
-        await session.execute(insert(table), chunk)
-        total += len(chunk)
+        res = await session.execute(insert(table), chunk)
+        rowcount = getattr(res, "rowcount", None)
+        total += int(rowcount) if isinstance(rowcount, int) and rowcount >= 0 else len(chunk)
     return total
 
 
@@ -90,8 +91,9 @@ async def bulk_upsert_chunks(
             stmt = stmt.on_conflict_do_update(index_elements=list(conflict_columns), set_=set_map)
         else:
             stmt = stmt.on_conflict_do_nothing(index_elements=list(conflict_columns))
-        await session.execute(stmt)
-        total += len(chunk)
+        res = await session.execute(stmt)
+        rowcount = getattr(res, "rowcount", None)
+        total += int(rowcount) if isinstance(rowcount, int) and rowcount >= 0 else len(chunk)
     return total
 
 
