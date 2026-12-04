@@ -276,7 +276,7 @@ Resources:
             systemctl enable --now docker
             usermod -aG docker ec2-user || true
             mkdir -p /opt/k6
-            docker pull grafana/k6:latest
+            docker pull grafana/k6:2.4.0
 
   GoBackendInstance:
     Type: AWS::EC2::Instance

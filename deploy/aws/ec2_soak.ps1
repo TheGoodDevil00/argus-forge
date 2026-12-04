@@ -139,8 +139,9 @@ for i in `$(seq 1 $samples); do
   CPU_LINE=`$(vmstat 1 2 | tail -n1 | awk '{print "us="`$13,"sy="`$14,"id="`$15,"wa="`$16,"st="`$17}')
   OUTBOX=`$(docker exec argus-postgres psql -U argus -d argus_forge -t -A -c "SELECT status || ':' || COUNT(*) FROM argus_outbox_events GROUP BY status ORDER BY status;" | tr '\n' ' ')
   PG_ACT=`$(docker exec argus-postgres psql -U argus -d argus_forge -t -A -c "SELECT COALESCE(wait_event_type||':'||wait_event, state) || '=' || COUNT(*) FROM pg_stat_activity WHERE datname='argus_forge' AND pid<>pg_backend_pid() GROUP BY 1;" | tr '\n' ' ')
+  PGB_POOLS=`$(docker exec argus-postgres psql -h argus-pgbouncer -p 5432 -U argus -d pgbouncer -t -A -c "SHOW POOLS;" 2>/dev/null | tr '\n' ';' || docker exec argus-postgres psql -h 127.0.0.1 -p 6432 -U argus -d pgbouncer -t -A -c "SHOW POOLS;" 2>/dev/null | tr '\n' ';' || true)
   DOCK=`$(docker stats --no-stream --format "{{.Name}}={{.CPUPerc}}/{{.MemUsage}}" | tr '\n' ' ')
-  echo "`$TS rss_kb=`$RSS_KB fds=`$FDS `$CPU_LINE outbox=[`$OUTBOX] pg=[`$PG_ACT] docker=[`$DOCK]" >> "`$OUT"
+  echo "`$TS rss_kb=`$RSS_KB fds=`$FDS `$CPU_LINE outbox=[`$OUTBOX] pg=[`$PG_ACT] pgbouncer=[`$PGB_POOLS] docker=[`$DOCK]" >> "`$OUT"
   sleep 14
 done
 echo "=== SOAK SAMPLER DONE `$(date -u +%FT%TZ) ===" >> "`$OUT"
@@ -165,9 +166,9 @@ chmod 777 /opt/k6/out
 rm -f /opt/k6/out/soak.csv /opt/k6/out/k6_soak.log
 curl -fsS -X POST http://${backendIp}:9001/admin/reset
 echo ""
-nohup docker run --rm --network host -v /opt/k6:/scripts:ro -v /opt/k6/out:/out -e TARGET_URL=http://${backendIp}:9001 -e SCENARIO_MODE=open_loop_150rps -e RATE=$Rate -e DURATION=${DurationSeconds}s -e RUN_ID=ec2-soak-1h grafana/k6:latest run --out csv=/out/soak.csv /scripts/orders_bench.js > /opt/k6/out/k6_soak.log 2>&1 < /dev/null &
+nohup docker run --rm --network host -v /opt/k6:/scripts:ro -v /opt/k6/out:/out -e TARGET_URL=http://${backendIp}:9001 -e SCENARIO_MODE=open_loop_150rps -e RATE=$Rate -e DURATION=${DurationSeconds}s -e RUN_ID=ec2-soak-1h grafana/k6:2.4.0 run --out csv=/out/soak.csv /scripts/orders_bench.js > /opt/k6/out/k6_soak.log 2>&1 < /dev/null &
 sleep 3
-docker ps --filter ancestor=grafana/k6:latest --format 'container={{.ID}} status={{.Status}}'
+docker ps --filter ancestor=grafana/k6:2.4.0 --format 'container={{.ID}} status={{.Status}}'
 "@
         Write-Host "[2/2] Resetting DB and starting ${DurationSeconds}s k6 soak on loadgen $loadgenId..."
         $lRes = Invoke-SsmShell -InstanceId $loadgenId -Commands @($k6Script)
@@ -191,7 +192,7 @@ docker ps --filter ancestor=grafana/k6:latest --format 'container={{.ID}} status
             )
             $lCmd = @(
                 "echo '--- LoadGen k6 Status ---'",
-                "K6_STATUS=`$(docker ps --filter ancestor=grafana/k6:latest --format '{{.Status}}')",
+                "K6_STATUS=`$(docker ps --filter ancestor=grafana/k6:2.4.0 --format '{{.Status}}')",
                 "if [ -n `"`$K6_STATUS`" ]; then echo `"k6=RUNNING (`$K6_STATUS)`"; else echo 'k6=FINISHED'; fi",
                 "df -h / | tail -n 1",
                 "ls -lh /opt/k6/out/soak.csv 2>/dev/null || true",

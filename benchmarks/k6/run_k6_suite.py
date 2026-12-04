@@ -184,7 +184,7 @@ def _run_k6_scenario(backend: dict[str, Any], mode: str, extra_env: dict[str, st
     ]
     for k, v in extra_env.items():
         cmd.extend(["-e", f"{k}={v}"])
-    cmd.extend(["grafana/k6:latest", "run", "--quiet", "/scripts/orders_bench.js"])
+    cmd.extend(["grafana/k6:2.4.0", "run", "--quiet", "/scripts/orders_bench.js"])
 
     proc = _run(cmd, check=False)
     if proc.returncode != 0:
