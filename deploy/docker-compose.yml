@@ -15,7 +15,7 @@ services:
       retries: 10
 
   pgbouncer:
-    image: edoburu/pgbouncer:latest
+    image: edoburu/pgbouncer:v1.26.1-p0
     container_name: argus-pgbouncer
     depends_on:
       postgres:

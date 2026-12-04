@@ -78,7 +78,7 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       pgbouncer:
-        image: edoburu/pgbouncer:latest
+        image: edoburu/pgbouncer:v1.26.1-p0
         env:
           DB_USER: argus
           DB_PASSWORD: argus
