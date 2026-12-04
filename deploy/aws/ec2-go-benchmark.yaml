@@ -1,0 +1,324 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Ephemeral 2-node x86_64 EC2 benchmark stack for Argus Forge Go backend and k6 load generator - single-AZ VPC networking, IMDSv2, SSM-only access, and c7i-flex.large non-burstable compute
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: 2-node single-AZ EC2 benchmark (Go backend + Docker Postgres/PgBouncer/Mailpit on c7i-flex.large, k6 loadgen on c7i-flex.large) + S3 staging bucket
+    must:
+      - Enforce IMDSv2 (HttpTokens=required, HttpPutResponseHopLimit=2) for Docker compatibility
+      - Apply CreditSpecification=standard only when burstable t* is selected; omit for non-burstable c7i-flex/m7i-flex
+      - Place both instances in same AZ public subnet using private IP for benchmark traffic (zero NAT GW, zero cross-AZ fees)
+      - Never open SSH port 22; access via SSM Session Manager only
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: Target VPC ID where security groups are created
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Public subnet ID in a single Availability Zone for both instances
+  BackendInstanceType:
+    Type: String
+    Default: c7i-flex.large
+    AllowedValues:
+      - t3.micro
+      - t3.small
+      - t4g.micro
+      - t4g.small
+      - t8i.micro
+      - t8i.small
+      - c7i-flex.large
+      - m7i-flex.large
+    Description: Free-Tier-eligible instance type for Go backend and DB containers
+  LoadGenInstanceType:
+    Type: String
+    Default: c7i-flex.large
+    AllowedValues:
+      - t3.micro
+      - t3.small
+      - t4g.micro
+      - t4g.small
+      - t8i.micro
+      - t8i.small
+      - c7i-flex.large
+      - m7i-flex.large
+    Description: Free-Tier-eligible instance type for k6 load generator
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: SSM parameter path for latest Amazon Linux 2023 AMI matching instance architecture
+  ArtifactBucketName:
+    Type: String
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    Description: Globally unique S3 bucket name for staging Go binary and benchmark scripts
+
+Conditions:
+  IsBackendBurstable: !Or
+    - !Equals [!Ref BackendInstanceType, t3.micro]
+    - !Equals [!Ref BackendInstanceType, t3.small]
+    - !Equals [!Ref BackendInstanceType, t4g.micro]
+    - !Equals [!Ref BackendInstanceType, t4g.small]
+    - !Equals [!Ref BackendInstanceType, t8i.micro]
+    - !Equals [!Ref BackendInstanceType, t8i.small]
+  IsLoadGenBurstable: !Or
+    - !Equals [!Ref LoadGenInstanceType, t3.micro]
+    - !Equals [!Ref LoadGenInstanceType, t3.small]
+    - !Equals [!Ref LoadGenInstanceType, t4g.micro]
+    - !Equals [!Ref LoadGenInstanceType, t4g.small]
+    - !Equals [!Ref LoadGenInstanceType, t8i.micro]
+    - !Equals [!Ref LoadGenInstanceType, t8i.small]
+
+Resources:
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Stages cross-compiled Go ARM64 binary and k6 scripts without pulling private git repos or running a NAT gateway
+        must:
+          - PublicAccessBlock all true & SSE-AES256 & 1-day expiration; empty before stack deletion
+    Properties:
+      BucketName: !Ref ArtifactBucketName
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireEphemeralArtifacts
+            Status: Enabled
+            ExpirationInDays: 1
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+
+  ArtifactBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Enforce TLS in transit for all S3 staging requests
+        must:
+          - Deny non-HTTPS access (aws:SecureTransport=false)
+    Properties:
+      Bucket: !Ref ArtifactBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt ArtifactBucket.Arn
+              - !Sub "${ArtifactBucket.Arn}/*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Keyless SSM management + read-only access to ephemeral staging bucket
+        must:
+          - Scope S3 permissions strictly to ArtifactBucket ARN (no wildcard S3)
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: "sts:AssumeRole"
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - PolicyName: ReadStagingArtifacts
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - "s3:GetObject"
+                Resource: !Sub "${ArtifactBucket.Arn}/*"
+              - Effect: Allow
+                Action:
+                  - "s3:PutObject"
+                Resource: !Sub "${ArtifactBucket.Arn}/soak/*"
+              - Effect: Allow
+                Action:
+                  - "s3:ListBucket"
+                Resource: !GetAtt ArtifactBucket.Arn
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref InstanceRole
+
+  LoadGenSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Load generator needs zero inbound ports; accesses AWS/Docker via outbound HTTPS and backend via BackendSecurityGroup
+        must:
+          - Zero inbound rules
+    Properties:
+      GroupDescription: Argus Forge k6 load generator SG - no inbound access
+      VpcId: !Ref VpcId
+
+  BackendSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Restrict Go HTTP benchmark port 9001 strictly to LoadGenSecurityGroup over private VPC IP
+        must:
+          - Never expose port 9001 or SSH port 22 to 0.0.0.0/0
+    Properties:
+      GroupDescription: Argus Forge Go backend SG - allows TCP 9001 from LoadGen SG only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 9001
+          ToPort: 9001
+          SourceSecurityGroupId: !Ref LoadGenSecurityGroup
+          Description: Allow HTTP benchmark traffic on port 9001 from LoadGenSecurityGroup
+
+  BackendLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Launch template with IMDSv2 hop limit 2, conditional standard credits for t4g, encrypted gp3 EBS, Docker + iproute-tc
+        must:
+          - HttpTokens=required & HttpPutResponseHopLimit=2 & Encrypted=true
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        IamInstanceProfile:
+          Name: !Ref InstanceProfile
+        CreditSpecification: !If
+          - IsBackendBurstable
+          - CpuCredits: standard
+          - !Ref AWS::NoValue
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+          HttpPutResponseHopLimit: 2
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 16
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            SubnetId: !Ref SubnetId
+            Groups:
+              - !Ref BackendSecurityGroup
+        UserData:
+          Fn::Base64: |
+            #!/bin/bash
+            set -euxo pipefail
+            dnf install -y docker iproute-tc
+            systemctl enable --now docker
+            usermod -aG docker ec2-user || true
+            mkdir -p /opt/argus
+
+  LoadGenLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Launch template for k6 loadgen with IMDSv2 hop limit 2, conditional standard credits for t4g, Docker + iproute-tc
+        must:
+          - HttpTokens=required & HttpPutResponseHopLimit=2 & Encrypted=true
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        IamInstanceProfile:
+          Name: !Ref InstanceProfile
+        CreditSpecification: !If
+          - IsLoadGenBurstable
+          - CpuCredits: standard
+          - !Ref AWS::NoValue
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+          HttpPutResponseHopLimit: 2
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 8
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            SubnetId: !Ref SubnetId
+            Groups:
+              - !Ref LoadGenSecurityGroup
+        UserData:
+          Fn::Base64: |
+            #!/bin/bash
+            set -euxo pipefail
+            dnf install -y docker iproute-tc
+            systemctl enable --now docker
+            usermod -aG docker ec2-user || true
+            mkdir -p /opt/k6
+            docker pull grafana/k6:latest
+
+  GoBackendInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: ArtifactBucketPolicy
+    Properties:
+      InstanceType: !Ref BackendInstanceType
+      LaunchTemplate:
+        LaunchTemplateId: !Ref BackendLaunchTemplate
+        Version: !GetAtt BackendLaunchTemplate.LatestVersionNumber
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-go-backend"
+        - Key: Role
+          Value: go-backend
+
+  LoadGenInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: ArtifactBucketPolicy
+    Properties:
+      InstanceType: !Ref LoadGenInstanceType
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LoadGenLaunchTemplate
+        Version: !GetAtt LoadGenLaunchTemplate.LatestVersionNumber
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-k6-loadgen"
+        - Key: Role
+          Value: k6-loadgen
+
+Outputs:
+  ArtifactBucketName:
+    Description: Staging S3 bucket name for uploading Go binary and k6 script
+    Value: !Ref ArtifactBucket
+  BackendInstanceId:
+    Description: EC2 Instance ID of the Go backend node
+    Value: !Ref GoBackendInstance
+  BackendPrivateIp:
+    Description: Private VPC IP of the Go backend node
+    Value: !GetAtt GoBackendInstance.PrivateIp
+  LoadGenInstanceId:
+    Description: EC2 Instance ID of the k6 load generator node
+    Value: !Ref LoadGenInstance
+  LoadGenPrivateIp:
+    Description: Private VPC IP of the k6 load generator node
+    Value: !GetAtt LoadGenInstance.PrivateIp
