@@ -25,7 +25,7 @@ Reusable, async-first backend primitives for **Postgres, SMTP, high-concurrency 
 
 ## Benchmarks
 
-Measured on a Docker stack pinned to 2 CPU cores (`cpuset=0,1`) and 4 GiB total RAM (`postgres:16-alpine` 2560 MiB, backend 1024 MiB, `pgbouncer` transaction mode 256 MiB, `mailpit` 256 MiB), with load generators isolated on separate cores (`cpuset=2-11`).
+Measured on a **Windows 11 + WSL2 host** (`Windows-11-10.0.26300-SP0`, `AMD Ryzen 7 7445HS` `6C/12T`, `15.3 GiB` RAM, WSL2 kernel `6.18.58.1-microsoft-standard-WSL2 x86_64`) on a Docker stack pinned to 2 CPU cores (`cpuset=0,1`) and 4 GiB total RAM (`postgres:16-alpine` 2560 MiB, backend 1024 MiB, `edoburu/pgbouncer:v1.26.1-p0` transaction mode 256 MiB, `mailpit` 256 MiB), with load generators isolated on separate cores (`cpuset=2-11`).
 
 ### End-to-End Backend (`execute_idempotent_tx` + PgBouncer + `OutboxRelay` 20% email)
 
@@ -49,7 +49,7 @@ Measured on a Docker stack pinned to 2 CPU cores (`cpuset=0,1`) and 4 GiB total 
 
 ### k6 HTTP Load Benchmarks (2-vCPU Stack, 5-Run Mean, `POST /orders` + PgBouncer + 20% Outbox Email)
 
-Measured across 5 independent runs with `grafana/k6:latest` (`cpuset=2-11`) over HTTP/1.1 keep-alive against containerized backends pinned to 2 vCPUs / 1 GiB RAM (`cpuset=0,1`): Python (`uvicorn` 2 workers + `uvloop` + `httptools`), Go (`net/http` + `pgxpool`), and Rust (`axum` + `tokio-postgres`). All 5 runs across all backends recorded `0` HTTP errors, `0` failed checks, and `100` DB rows on `replay_c64` (`0` dropped iterations for Go/Rust; `13` dropped iterations in Python Run 4 `open_loop_150rps`). See [benchmarks/k6/orders_bench.js](benchmarks/k6/orders_bench.js) and [benchmarks/k6/k6_results.json](benchmarks/k6/k6_results.json).
+Measured on the WSL2 host above across 5 independent runs with `grafana/k6:2.4.0` (pinned from the identical `:latest` manifest; `cpuset=2-11`) over HTTP/1.1 keep-alive against containerized backends pinned to 2 vCPUs / 1 GiB RAM (`cpuset=0,1`): Python (`uvicorn` 2 workers + `uvloop` + `httptools`), Go (`net/http` + `pgxpool`), and Rust (`axum` + `tokio-postgres`). **Metadata note:** [benchmarks/k6/k6_results.json](benchmarks/k6/k6_results.json) (and `k6_run_2..5.json`) were recorded from commit `29ebd485d9af257bca35e27035308b125e7653c5` on Windows/WSL2 with `"git_dirty": true`. All 5 runs across all backends recorded `0` HTTP errors, `0` failed checks, and `100` DB rows on `replay_c64` (`0` dropped iterations for Go/Rust; `13` dropped iterations in Python Run 4 `open_loop_150rps`). See [benchmarks/k6/orders_bench.js](benchmarks/k6/orders_bench.js).
 
 | Scenario | Backend | Reqs (Mean) | Throughput (req/s) | avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -178,11 +178,20 @@ Measured across 5 independent runs with `grafana/k6:latest` (`cpuset=2-11`) over
 
 ### AWS EC2 1-Hour Go Soak Benchmark (`2 × c7i-flex.large`, `ap-south-1`)
 
-Measured across an isolated 2-node single-AZ deployment ([deploy/aws/ec2-go-benchmark.yaml](deploy/aws/ec2-go-benchmark.yaml), orchestrated with [deploy/aws/ec2_soak.ps1](deploy/aws/ec2_soak.ps1)): Go backend (`net/http` + `pgxpool`) alongside containerized `postgres:16-alpine`, `pgbouncer` (`transaction` mode), and `mailpit` on one `c7i-flex.large` (`2` vCPU, `4 GiB` RAM, non-burstable), driven over private VPC HTTP by `grafana/k6:latest` on a separate `c7i-flex.large` load generator running `open_loop_150rps` at `RATE=350 req/s` for `3600s` (`POST /orders` + PgBouncer + 20% outbox email).
+**Scope & honest caveats:** This soak is **Go-only** and ran at **`350.00 req/s`** (~**`30%`** of Go's `1,127–1,187 req/s` 2-vCPU steady capacity measured above), so it proves **1-hour stability and leak-free resource behavior at `350 req/s`**, **not** saturation headroom or Python/Rust parity. The Go soak binary (`go1.27.4` `linux/amd64`, `CGO_ENABLED=0`, SHA256 `997c470cf193221a03304a511f210ef34cccec5d5cc0592afd3aeaea71af8aca`) was built from VCS revision `6610af92a2f1d611e5498f30f748e1781d59fc33` with `vcs.modified=true` (`go-implementation/` itself untouched since `62fcfa5`). PgBouncer internal `SHOW POOLS`/`SHOW STATS` SQL counters were **not** captured during this run (container CPU/memory and Postgres `pg_stat_activity` were sampled instead; [deploy/aws/ec2_soak.ps1](deploy/aws/ec2_soak.ps1) now collects PgBouncer `SHOW POOLS` for future runs).
+
+Measured across an isolated 2-node single-AZ deployment ([deploy/aws/ec2-go-benchmark.yaml](deploy/aws/ec2-go-benchmark.yaml), orchestrated with [deploy/aws/ec2_soak.ps1](deploy/aws/ec2_soak.ps1)): Go backend (`net/http` + `pgxpool`) alongside containerized `postgres:16-alpine`, `pgbouncer` (`transaction` mode), and `mailpit` on one `c7i-flex.large` (`2` vCPU, `4 GiB` RAM, non-burstable), driven over private VPC HTTP by `grafana/k6:2.4.0` (matching the manifest run under `:latest`) on a separate `c7i-flex.large` load generator running `open_loop_150rps` at `RATE=350 req/s` for `3600s` (`POST /orders` + PgBouncer + 20% outbox email).
 
 - **Requests & Throughput:** `1,260,001` HTTP `201` requests in `3,600s` (`350.00 req/s` sustained), `0` failed requests, `0` dropped iterations, `2,520,002` checks passed / `0` failed (`250.21 MB` sent, `234.46 MB` received).
 - **Overall Latency (`http_req_duration`):** `min=1.734 ms`, `avg=2.926 ms`, `p50=2.582 ms`, `p90=3.501 ms`, `p95=4.673 ms`, `p99=8.592 ms`, `p99.9=19.961 ms`, `max=228.046 ms` (TTFB `http_req_waiting`: `p50=2.534 ms`, `p95=4.626 ms`, `p99=8.548 ms`, `p99.9=19.902 ms`).
-- **Backend Resource & DB Stability (`240` samples):** Go RSS stayed flat (`20,408 KB` start, `19,768 KB` end, `19,476–21,424 KB` range, avg `20,147.4 KB` / ~`19.7 MiB`), FDs `41–93` (`53` start → `41` end), avg CPU `20.75%` user / `12.26%` sys / `12.63%` iowait / `54.41%` idle / `0.01%` steal, `0` samples with Postgres waits in `pg_stat_activity`, `1,260,001` orders (`COMPLETED` idempotency rows), and `252,023` `SENT` outbox events.
+- **Backend Host & DB Totals (`240` samples):** Host CPU avg `20.75%` user / `12.26%` sys / `12.63%` iowait / `54.41%` idle / `0.01%` steal; `0` samples with waits in `pg_stat_activity`; outbox `PENDING` non-zero in `110/240` samples (peak `PENDING:26`, drained to `0`); final DB state `1,260,001` orders / `COMPLETED` idempotency rows and `252,023` `SENT` outbox events. Raw telemetry and computed scores: [argus_soak_metrics.log](benchmarks/ec2_soak/argus_soak_metrics.log), [backend_scores.json](benchmarks/ec2_soak/backend_scores.json), [soak_scores.json](benchmarks/ec2_soak/soak_scores.json).
+
+| Process / Container (`240` samples) | Start | End | Min | Avg | Max | Limit / Notes |
+|---|---|---|---:|---:|---:|---|
+| `argus-go-bench` (host RSS / FDs) | `20,408 KB` / `53` | `19,768 KB` / `41` | `19,476 KB` / `41` | `20,147.4 KB` / `77.33` | `21,424 KB` / `93` | Zero memory/FD leak |
+| `argus-postgres` (CPU / Mem) | `1.78%` / `61.50 MiB` | `4.96%` / `586.50 MiB` | `1.78%` / `61.50 MiB` | `36.32%` / `366.83 MiB` | `106.25%` / `616.30 MiB` | `2.5 GiB` container limit |
+| `argus-pgbouncer` (CPU / Mem) | `0.35%` / `8.38 MiB` | `0.34%` / `8.29 MiB` | `0.34%` / `7.91 MiB` | `5.42%` / `8.27 MiB` | `6.87%` / `8.43 MiB` | `256 MiB` limit; no `SHOW POOLS` SQL capture |
+| `argus-mailpit` (CPU / Mem) | `0.00%` / `17.12 MiB` | `0.00%` / `14.59 MiB` | `0.00%` / `14.59 MiB` | `3.46%` / `29.34 MiB` | `11.85%` / `32.13 MiB` | `256 MiB` limit (`MP_MAX_MESSAGES=1000`) |
 
 | 5-Min Window | Requests | Throughput (req/s) | avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | p99.9 (ms) | max (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|

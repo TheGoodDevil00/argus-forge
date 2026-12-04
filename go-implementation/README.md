@@ -49,7 +49,7 @@ Measured on the same Docker stack pinned to 2 CPU cores (`cpuset=0,1`) and 4 GiB
 
 ### k6 HTTP Benchmarks (2-vCPU Stack, 5-Run Mean, `net/http` vs. Python Baseline)
 
-Measured across 5 independent runs with `grafana/k6:latest` (`cpuset=2-11`) against `bench --mode http_e2e_server` (`POST /orders`, PgBouncer transaction mode, `OutboxRelay` 20% email) pinned to `cpuset=0,1` / `1024m` ([../benchmarks/k6/orders_bench.js](../benchmarks/k6/orders_bench.js)). `0` HTTP errors and `0` dropped iterations across all 5 runs.
+Measured across 5 independent runs with `grafana/k6:2.4.0` (`cpuset=2-11`) against `bench --mode http_e2e_server` (`POST /orders`, PgBouncer transaction mode, `OutboxRelay` 20% email) pinned to `cpuset=0,1` / `1024m` ([../benchmarks/k6/orders_bench.js](../benchmarks/k6/orders_bench.js)). `0` HTTP errors and `0` dropped iterations across all 5 runs (`k6_results.json` metadata: `git_commit=29ebd485d9af257bca35e27035308b125e7653c5`, `git_dirty=true`, WSL2 `Windows-11-10.0.26300-SP0`).
 
 | Scenario | Workload | Reqs (Mean) | Throughput (req/s) | avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Delta vs. [Python k6 Baseline](../README.md) |
 |---|---|---:|---:|---:|---:|---:|---:|---|

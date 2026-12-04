@@ -16,7 +16,7 @@ uv run python ../benchmarks/bench_worker_pool.py
 
 ## End-to-End k6 HTTP Suite (Python, Go, Rust)
 
-Runs `grafana/k6:latest` against identical containerized HTTP backends (`POST /orders` with `execute_idempotent_tx` + PgBouncer warm pool + `ConcurrencyLimiter(64)` + `TokenBucketRateLimiter` + `OutboxRelay` 20% email to Mailpit) pinned to `cpuset=0,1` / `1024m`:
+Runs `grafana/k6:2.4.0` against identical containerized HTTP backends (`POST /orders` with `execute_idempotent_tx` + PgBouncer warm pool + `ConcurrencyLimiter(64)` + `TokenBucketRateLimiter` + `OutboxRelay` 20% email to Mailpit) pinned to `cpuset=0,1` / `1024m`:
 
 - [http_bench_server.py](http_bench_server.py) & [Dockerfile.python-bench](Dockerfile.python-bench) — Python (`uvicorn` + `uvloop` + `httptools`)
 - [k6/orders_bench.js](k6/orders_bench.js) — k6 scenarios (`warmup`, `steady_c20`, `steady_c32`, `steady_c64`, `replay_c64`, `open_loop_150rps`, `ramping_stress`)
