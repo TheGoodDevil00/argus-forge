@@ -114,15 +114,50 @@ docker run --rm --network deploy_default argus-rust-bench --mode loadgen --host 
 
 *\*\*`WorkerPool` scaling on this WSL2 Linux kernel measured `463 jobs/s` at `workers=1` (`4.316 s` for 2,000 sequential `1ms` sleeps = ~`2.16 ms` actual sleep per `1 ms` request due to WSL2 virtualized clock/timer slack, giving `1,854 jobs/s` at `workers=4` and `7,410 jobs/s` at `workers=16`).*
 
-### Measured k6 HTTP Results (2-vCPU Stack, `axum` vs. Python & Go)
+### Measured k6 HTTP Results (2-vCPU Stack, 5-Run Mean, `axum` vs. Python & Go)
 
-Measured with `grafana/k6:latest` (`cpuset=2-11`) against `argus-bench --mode http_e2e_server` (`POST /orders`, `axum 0.8`, PgBouncer transaction mode, `OutboxRelay` 20% email) pinned to `cpuset=0,1` / `1024m` ([../benchmarks/k6/orders_bench.js](../benchmarks/k6/orders_bench.js)). All scenarios recorded `0` errors and `0` dropped iterations (`replay_c64` inserted exactly `100` DB rows).
+Measured across 5 independent runs with `grafana/k6:latest` (`cpuset=2-11`) against `argus-bench --mode http_e2e_server` (`POST /orders`, `axum 0.8`, PgBouncer transaction mode, `OutboxRelay` 20% email) pinned to `cpuset=0,1` / `1024m` ([../benchmarks/k6/orders_bench.js](../benchmarks/k6/orders_bench.js)). All 5 runs recorded `0` errors, `0` dropped iterations for Go/Rust (`13` dropped in Python Run 4 `open_loop_150rps`), and `100` DB rows on `replay_c64`.
 
 | Scenario | Python k6 ([`README.md`](../README.md)) | Go k6 ([`go-implementation`](../go-implementation/README.md)) | Rust k6 (Measured) | Rust vs. Python Delta | Errors |
 |---|---:|---:|---:|---:|---:|
-| **Steady `c=20`** (`20s`) | `235.5 req/s` (`p50 80.48 ms`, `p95 166.88 ms`, `p99 222.96 ms`) | `1,125.7 req/s` (`p50 16.40 ms`, `p95 30.31 ms`, `p99 37.88 ms`) | **`1,125.1 req/s`** (`p50 16.34 ms`, `p95 31.36 ms`, `p99 43.75 ms`) | **`+377.7%`** (`4.78x`), `p50 -79.7%`, `p99 -80.4%` | `0` (`0.0%`) |
-| **Steady `c=32`** (`20s`) | `282.6 req/s` (`p50 108.42 ms`, `p95 168.57 ms`, `p99 207.74 ms`) | `1,199.7 req/s` (`p50 25.60 ms`, `p95 40.88 ms`, `p99 50.48 ms`) | **`1,262.6 req/s`** (`p50 24.60 ms`, `p95 38.18 ms`, `p99 48.10 ms`) | **`+346.8%`** (`4.47x`), `p50 -77.3%`, `p99 -76.8%` | `0` (`0.0%`) |
-| **Steady `c=64`** (`20s`) | `284.7 req/s` (`p50 201.84 ms`, `p95 388.05 ms`, `p99 490.05 ms`) | `1,229.5 req/s` (`p50 50.10 ms`, `p95 70.19 ms`, `p99 84.12 ms`) | **`1,347.9 req/s`** (`p50 46.20 ms`, `p95 61.81 ms`, `p99 73.90 ms`) | **`+373.5%`** (`4.73x`), `p50 -77.1%`, `p99 -84.9%` | `0` (`0.0%`) |
-| **Idempotency Replay `c=64`** (`15s`, `100` keys) | `432.3 req/s` (`p50 124.54 ms`, `p95 263.68 ms`, `p99 319.37 ms`) | `1,825.1 req/s` (`p50 32.99 ms`, `p95 46.48 ms`, `p99 65.49 ms`) | **`1,731.6 req/s`** (`p50 35.07 ms`, `p95 47.51 ms`, `p99 59.31 ms`) | **`+300.6%`** (`4.01x`), `p50 -71.8%`, `p99 -81.4%` | `0` (`0.0%`) |
-| **Open-Loop `150 req/s`** (`20s` arrival rate) | `149.9 req/s` (`p50 24.25 ms`, `p95 138.32 ms`, `p99 204.59 ms`) | `150.0 req/s` (`p50 3.72 ms`, `p95 5.42 ms`, `p99 6.97 ms`) | **`150.0 req/s`** (`p50 2.95 ms`, `p95 4.41 ms`, `p99 6.40 ms`) | `p50 -87.8%`, **`p99 -96.9%`** (`32.0x` lower p99) | `0` (`0.0%`) |
-| **Ramping Stress** (`10→20→50→100→0` VUs, `35s`) | `234.3 req/s` (`p50 150.03 ms`, `p95 462.35 ms`, `p99 580.63 ms`) | `1,065.6 req/s` (`p50 36.02 ms`, `p95 90.34 ms`, `p99 114.87 ms`) | **`1,236.3 req/s`** (`p50 31.49 ms`, `p95 73.43 ms`, `p99 84.40 ms`) | **`+427.6%`** (`5.28x`), `p50 -79.0%`, `p99 -85.5%` | `0` (`0.0%`) |
+| **Steady `c=20`** (`20s`) | `307.6 req/s` (`p50 62.22 ms`, `p95 112.64 ms`, `p99 153.86 ms`) | `1,137.6 req/s` (`p50 16.22 ms`, `p95 30.03 ms`, `p99 40.63 ms`) | **`1,206.5 req/s`** (`p50 15.28 ms`, `p95 28.03 ms`, `p99 40.51 ms`) | **`+292.3%`** (`3.92x`), `p50 -75.4%`, `p99 -73.7%` | `0` (`0.0%`) |
+| **Steady `c=32`** (`20s`) | `317.8 req/s` (`p50 95.51 ms`, `p95 156.72 ms`, `p99 202.26 ms`) | `1,127.1 req/s` (`p50 25.87 ms`, `p95 48.99 ms`, `p99 84.65 ms`) | **`1,226.4 req/s`** (`p50 24.90 ms`, `p95 42.13 ms`, `p99 59.70 ms`) | **`+285.9%`** (`3.86x`), `p50 -73.9%`, `p99 -70.5%` | `0` (`0.0%`) |
+| **Steady `c=64`** (`20s`) | `314.9 req/s` (`p50 188.56 ms`, `p95 333.60 ms`, `p99 409.37 ms`) | `1,186.9 req/s` (`p50 51.42 ms`, `p95 76.36 ms`, `p99 96.51 ms`) | **`1,325.3 req/s`** (`p50 46.76 ms`, `p95 64.57 ms`, `p99 83.45 ms`) | **`+320.9%`** (`4.21x`), `p50 -75.2%`, `p99 -79.6%` | `0` (`0.0%`) |
+| **Idempotency Replay `c=64`** (`15s`, `100` keys) | `483.5 req/s` (`p50 115.22 ms`, `p95 233.10 ms`, `p99 281.14 ms`) | `1,827.1 req/s` (`p50 33.13 ms`, `p95 45.65 ms`, `p99 54.85 ms`) | **`1,983.6 req/s`** (`p50 31.07 ms`, `p95 40.75 ms`, `p99 49.42 ms`) | **`+310.2%`** (`4.10x`), `p50 -73.0%`, `p99 -82.4%` | `0` (`0.0%`) |
+| **Open-Loop `150 req/s`** (`20s` arrival rate) | `149.8 req/s` (`p50 11.18 ms`, `p95 53.81 ms`, `p99 133.09 ms`) | `150.0 req/s` (`p50 3.10 ms`, `p95 7.33 ms`, `p99 12.01 ms`) | **`150.0 req/s`** (`p50 2.82 ms`, `p95 5.40 ms`, `p99 9.58 ms`) | `p50 -74.8%`, **`p99 -92.8%`** (`13.9x` lower p99) | `0` (`0.0%`) |
+| **Ramping Stress** (`10→20→50→100→0` VUs, `35s`) | `300.9 req/s` (`p50 120.00 ms`, `p95 353.09 ms`, `p99 452.59 ms`) | `1,150.2 req/s` (`p50 33.54 ms`, `p95 81.80 ms`, `p99 99.23 ms`) | **`1,218.1 req/s`** (`p50 32.43 ms`, `p95 71.85 ms`, `p99 87.53 ms`) | **`+304.9%`** (`4.05x`), `p50 -73.0%`, `p99 -80.7%` | `0` (`0.0%`) |
+
+### k6 HTTP Per-Run Results (Runs 1–5)
+
+| Scenario | Run | Reqs | Throughput (req/s) | avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | Dropped |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Steady `c=20` | 1 | 22,512 | 1,125.1 | 17.65 | 16.34 | 31.36 | 43.75 | 66.56 | 0 |
+| Steady `c=20` | 2 | 26,674 | 1,332.6 | 14.90 | 14.30 | 23.79 | 29.74 | 61.23 | 0 |
+| Steady `c=20` | 3 | 22,179 | 1,108.2 | 17.93 | 15.97 | 30.38 | 50.19 | 219.80 | 0 |
+| Steady `c=20` | 4 | 23,324 | 1,165.8 | 17.04 | 15.17 | 30.08 | 48.01 | 124.53 | 0 |
+| Steady `c=20` | 5 | 26,035 | 1,301.1 | 15.26 | 14.62 | 24.56 | 30.87 | 67.78 | 0 |
+| Steady `c=32` | 1 | 25,267 | 1,262.6 | 25.22 | 24.60 | 38.18 | 48.10 | 86.04 | 0 |
+| Steady `c=32` | 2 | 25,907 | 1,294.2 | 24.61 | 24.07 | 37.44 | 50.08 | 80.98 | 0 |
+| Steady `c=32` | 3 | 22,021 | 1,100.0 | 28.96 | 26.47 | 53.53 | 86.49 | 120.88 | 0 |
+| Steady `c=32` | 4 | 23,658 | 1,181.9 | 26.96 | 25.10 | 45.18 | 70.67 | 267.41 | 0 |
+| Steady `c=32` | 5 | 25,888 | 1,293.5 | 24.63 | 24.29 | 36.33 | 43.15 | 80.37 | 0 |
+| Steady `c=64` | 1 | 27,013 | 1,347.9 | 47.31 | 46.20 | 61.81 | 73.90 | 123.37 | 0 |
+| Steady `c=64` | 2 | 28,030 | 1,398.6 | 45.61 | 44.77 | 58.06 | 66.46 | 90.33 | 0 |
+| Steady `c=64` | 3 | 26,669 | 1,331.0 | 47.92 | 46.89 | 61.59 | 75.49 | 102.59 | 0 |
+| Steady `c=64` | 4 | 23,692 | 1,182.0 | 53.97 | 50.09 | 81.78 | 131.05 | 243.65 | 0 |
+| Steady `c=64` | 5 | 27,394 | 1,367.1 | 46.66 | 45.86 | 59.61 | 70.35 | 98.77 | 0 |
+| Idempotency Replay `c=64` | 1 | 26,675 | 1,731.6 | 35.91 | 35.07 | 47.51 | 59.31 | 108.12 | 0 |
+| Idempotency Replay `c=64` | 2 | 31,677 | 2,068.3 | 30.25 | 29.80 | 38.65 | 45.82 | 63.06 | 0 |
+| Idempotency Replay `c=64` | 3 | 30,692 | 2,007.6 | 31.20 | 30.86 | 39.02 | 45.42 | 63.49 | 0 |
+| Idempotency Replay `c=64` | 4 | 31,680 | 2,067.5 | 30.23 | 29.69 | 38.94 | 45.90 | 75.39 | 0 |
+| Idempotency Replay `c=64` | 5 | 31,286 | 2,043.2 | 30.61 | 29.92 | 39.64 | 50.63 | 77.39 | 0 |
+| Open-Loop `150 req/s` | 1 | 3,000 | 150.0 | 3.16 | 2.95 | 4.41 | 6.40 | 19.61 | 0 |
+| Open-Loop `150 req/s` | 2 | 3,001 | 150.0 | 4.11 | 2.83 | 10.86 | 24.07 | 77.22 | 0 |
+| Open-Loop `150 req/s` | 3 | 3,001 | 150.0 | 2.92 | 2.73 | 4.03 | 6.00 | 14.89 | 0 |
+| Open-Loop `150 req/s` | 4 | 3,001 | 150.0 | 2.92 | 2.78 | 3.91 | 5.75 | 12.14 | 0 |
+| Open-Loop `150 req/s` | 5 | 3,000 | 150.0 | 2.92 | 2.80 | 3.79 | 5.69 | 9.73 | 0 |
+| Ramping Stress | 1 | 43,273 | 1,236.3 | 35.00 | 31.49 | 73.43 | 84.40 | 114.33 | 0 |
+| Ramping Stress | 2 | 41,385 | 1,182.3 | 36.60 | 32.92 | 70.78 | 87.23 | 246.10 | 0 |
+| Ramping Stress | 3 | 39,363 | 1,124.6 | 38.50 | 36.79 | 72.05 | 89.71 | 198.06 | 0 |
+| Ramping Stress | 4 | 44,516 | 1,271.8 | 34.02 | 30.56 | 71.71 | 85.86 | 120.86 | 0 |
+| Ramping Stress | 5 | 44,655 | 1,275.7 | 33.92 | 30.40 | 71.29 | 90.44 | 128.57 | 0 |

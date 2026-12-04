@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import statistics
 import subprocess
 import time
 import urllib.error
@@ -220,70 +221,139 @@ def _collect_metadata() -> dict[str, Any]:
     }
 
 
+def _mean_scenario(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    lat_keys = ("min", "avg", "p50", "p90", "p95", "p99", "max")
+    ttfb_keys = ("p50", "p95", "p99")
+    return {
+        "mode": samples[0]["mode"],
+        "runs": len(samples),
+        "duration_ms": statistics.mean(s["duration_ms"] for s in samples),
+        "total_reqs": statistics.mean(s["total_reqs"] for s in samples),
+        "rps": statistics.mean(s["rps"] for s in samples),
+        "failed_rate": statistics.mean(s["failed_rate"] for s in samples),
+        "failed_count": sum(s["failed_count"] for s in samples),
+        "checks_passed": sum(s["checks_passed"] for s in samples),
+        "checks_failed": sum(s["checks_failed"] for s in samples),
+        "dropped_iterations": sum(s["dropped_iterations"] for s in samples),
+        "latency_ms": {
+            k: statistics.mean(s["latency_ms"][k] for s in samples) for k in lat_keys
+        },
+        "ttfb_ms": {
+            k: statistics.mean(s["ttfb_ms"][k] for s in samples) for k in ttfb_keys
+        },
+        "db_orders_inserted": statistics.mean(s["db_orders_inserted"] for s in samples),
+    }
+
+
+def _aggregate_runs(run_files: list[Path], metadata: dict[str, Any]) -> dict[str, Any]:
+    loaded_runs: list[dict[str, Any]] = []
+    for path in run_files:
+        raw = dict(json.loads(path.read_text(encoding="utf-8")))
+        loaded_runs.append(raw)
+
+    aggregated: dict[str, Any] = {"_metadata": {**metadata, "total_runs": len(loaded_runs)}}
+    for backend in BACKENDS:
+        name = backend["name"]
+        if not all(name in r for r in loaded_runs):
+            continue
+        backend_avg: dict[str, Any] = {}
+        for mode, _ in SCENARIOS:
+            samples = [r[name][mode] for r in loaded_runs if mode in r[name]]
+            if samples:
+                backend_avg[mode] = _mean_scenario(samples)
+        aggregated[name] = backend_avg
+
+    aggregated["runs"] = [
+        {"run": idx + 1, **{k: v for k, v in r.items() if k != "_metadata"}}
+        for idx, r in enumerate(loaded_runs)
+    ]
+    return aggregated
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--backends", nargs="*", default=["python", "go", "rust"])
+    parser.add_argument("--start-run", type=int, default=1)
+    parser.add_argument("--total-runs", type=int, default=1)
     args = parser.parse_args()
     selected = set(args.backends)
 
     out_path = K6_DIR / "k6_results.json"
-    all_results: dict[str, Any] = {}
-    if out_path.exists():
-        all_results = dict(json.loads(out_path.read_text(encoding="utf-8")))
-    all_results["_metadata"] = _collect_metadata()
+    metadata = _collect_metadata()
 
-    for backend in BACKENDS:
-        name = backend["name"]
-        if name not in selected:
-            continue
-        container = backend["container"]
-        port = backend["port"]
-        print(f"\n=== Starting {backend['label']} ===", flush=True)
-        _run(["docker", "rm", "-f", container], check=False)
+    for run_num in range(args.start_run, args.total_runs + 1):
+        run_path = K6_DIR / f"k6_run_{run_num}.json"
+        run_results: dict[str, Any] = {}
+        if run_path.exists():
+            run_results = dict(json.loads(run_path.read_text(encoding="utf-8")))
+        run_results["_metadata"] = {**metadata, "run": run_num}
 
-        run_cmd = [
-            "docker",
-            "run",
-            "-d",
-            "--name",
-            container,
-            "--network",
-            NETWORK,
-            "--cpuset-cpus=0,1",
-            "--cpus=2.0",
-            "--memory=1024m",
-            "-p",
-            f"127.0.0.1:{port}:{port}",
-        ]
-        for k, v in backend["env"].items():
-            run_cmd.extend(["-e", f"{k}={v}"])
-        run_cmd.append(backend["image"])
-        run_cmd.extend(backend["cmd"])
-        _run(run_cmd)
-
-        try:
-            _wait_ready(port)
-            backend_res: dict[str, Any] = {}
-            for mode, extra_env in SCENARIOS:
-                _reset_backend(port)
-                time.sleep(0.3)
-                print(f"  Running {mode}...", end=" ", flush=True)
-                summary = _run_k6_scenario(backend, mode, extra_env)
-                db_rows = _db_order_count()
-                summary["db_orders_inserted"] = db_rows
-                backend_res[mode] = summary
-                lat = summary["latency_ms"]
-                print(
-                    f"rps={summary['rps']:.1f} p50={lat['p50']:.2f}ms p95={lat['p95']:.2f}ms "
-                    f"p99={lat['p99']:.2f}ms failed={summary['failed_count']} db_rows={db_rows}",
-                    flush=True,
-                )
-            all_results[name] = backend_res
-        finally:
+        print(f"\n#################### RUN {run_num}/{args.total_runs} ####################", flush=True)
+        for backend in BACKENDS:
+            name = backend["name"]
+            if name not in selected:
+                continue
+            container = backend["container"]
+            port = backend["port"]
+            print(f"\n=== [Run {run_num}] Starting {backend['label']} ===", flush=True)
             _run(["docker", "rm", "-f", container], check=False)
 
-    out_path.write_text(json.dumps(all_results, indent=2), encoding="utf-8")
-    print(f"\nSaved raw JSON results to {out_path}")
+            run_cmd = [
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                container,
+                "--network",
+                NETWORK,
+                "--cpuset-cpus=0,1",
+                "--cpus=2.0",
+                "--memory=1024m",
+                "-p",
+                f"127.0.0.1:{port}:{port}",
+            ]
+            for k, v in backend["env"].items():
+                run_cmd.extend(["-e", f"{k}={v}"])
+            run_cmd.append(backend["image"])
+            run_cmd.extend(backend["cmd"])
+            _run(run_cmd)
+
+            try:
+                _wait_ready(port)
+                backend_res: dict[str, Any] = {}
+                for mode, extra_env in SCENARIOS:
+                    _reset_backend(port)
+                    time.sleep(0.3)
+                    print(f"  [Run {run_num}] Running {mode}...", end=" ", flush=True)
+                    summary = _run_k6_scenario(backend, mode, extra_env)
+                    db_rows = _db_order_count()
+                    summary["db_orders_inserted"] = db_rows
+                    backend_res[mode] = summary
+                    lat = summary["latency_ms"]
+                    print(
+                        f"rps={summary['rps']:.1f} p50={lat['p50']:.2f}ms p95={lat['p95']:.2f}ms "
+                        f"p99={lat['p99']:.2f}ms failed={summary['failed_count']} db_rows={db_rows}",
+                        flush=True,
+                    )
+                run_results[name] = backend_res
+            finally:
+                _run(["docker", "rm", "-f", container], check=False)
+
+        run_path.write_text(json.dumps(run_results, indent=2), encoding="utf-8")
+        print(f"\nSaved Run {run_num} results to {run_path}", flush=True)
+
+    run_files = [
+        K6_DIR / f"k6_run_{n}.json"
+        for n in range(1, args.total_runs + 1)
+        if (K6_DIR / f"k6_run_{n}.json").exists()
+    ]
+    if args.total_runs > 1 and run_files:
+        aggregated = _aggregate_runs(run_files, metadata)
+        out_path.write_text(json.dumps(aggregated, indent=2), encoding="utf-8")
+        print(f"\nSaved {len(run_files)}-run aggregated results to {out_path}", flush=True)
+    elif run_files:
+        out_path.write_text(run_files[-1].read_text(encoding="utf-8"), encoding="utf-8")
+        print(f"\nSaved raw JSON results to {out_path}", flush=True)
 
 
 if __name__ == "__main__":
