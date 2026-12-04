@@ -150,6 +150,8 @@ struct RustlsPgConnector {
 
 impl RustlsPgConnector {
     fn from_settings(ssl_root_cert: Option<&str>) -> ArgusResult<Self> {
+        // lettre 0.11's tokio1-rustls-tls already pulls ring; keep a single provider without aws-lc-sys CMake/NASM deps.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut root_store = RootCertStore::empty();
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
