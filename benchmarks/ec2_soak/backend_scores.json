@@ -1,0 +1,56 @@
+{
+  "sample_count": 240,
+  "first_ts": "2026-12-04T16:28:46Z",
+  "last_ts": "2026-12-04T17:39:19Z",
+  "rss_kb": {
+    "first": 20408,
+    "last": 19768,
+    "min": 19476,
+    "max": 21424,
+    "avg": 20147.4
+  },
+  "fds": {
+    "first": 53,
+    "last": 41,
+    "min": 41,
+    "max": 93,
+    "avg": 77.33
+  },
+  "cpu_us": {
+    "first": 2,
+    "last": 3,
+    "min": 1,
+    "max": 44,
+    "avg": 20.75
+  },
+  "cpu_sy": {
+    "first": 0,
+    "last": 1,
+    "min": 0,
+    "max": 28,
+    "avg": 12.26
+  },
+  "cpu_id": {
+    "first": 98,
+    "last": 96,
+    "min": 25,
+    "max": 98,
+    "avg": 54.41
+  },
+  "cpu_wa": {
+    "first": 0,
+    "last": 0,
+    "min": 0,
+    "max": 23,
+    "avg": 12.63
+  },
+  "cpu_st": {
+    "first": 0,
+    "last": 0,
+    "min": 0,
+    "max": 1,
+    "avg": 0.01
+  },
+  "non_empty_pg_wait_samples": 0,
+  "last_outbox": "SENT:252023"
+}
