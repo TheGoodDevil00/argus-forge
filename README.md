@@ -175,3 +175,26 @@ Measured across 5 independent runs with `grafana/k6:latest` (`cpuset=2-11`) over
 | Ramping Stress | 3 | 39,363 | 1,124.6 | 38.50 | 36.79 | 72.05 | 89.71 | 198.06 | 0 |
 | Ramping Stress | 4 | 44,516 | 1,271.8 | 34.02 | 30.56 | 71.71 | 85.86 | 120.86 | 0 |
 | Ramping Stress | 5 | 44,655 | 1,275.7 | 33.92 | 30.40 | 71.29 | 90.44 | 128.57 | 0 |
+
+### AWS EC2 1-Hour Go Soak Benchmark (`2 × c7i-flex.large`, `ap-south-1`)
+
+Measured across an isolated 2-node single-AZ deployment ([deploy/aws/ec2-go-benchmark.yaml](deploy/aws/ec2-go-benchmark.yaml), orchestrated with [deploy/aws/ec2_soak.ps1](deploy/aws/ec2_soak.ps1)): Go backend (`net/http` + `pgxpool`) alongside containerized `postgres:16-alpine`, `pgbouncer` (`transaction` mode), and `mailpit` on one `c7i-flex.large` (`2` vCPU, `4 GiB` RAM, non-burstable), driven over private VPC HTTP by `grafana/k6:latest` on a separate `c7i-flex.large` load generator running `open_loop_150rps` at `RATE=350 req/s` for `3600s` (`POST /orders` + PgBouncer + 20% outbox email).
+
+- **Requests & Throughput:** `1,260,001` HTTP `201` requests in `3,600s` (`350.00 req/s` sustained), `0` failed requests, `0` dropped iterations, `2,520,002` checks passed / `0` failed (`250.21 MB` sent, `234.46 MB` received).
+- **Overall Latency (`http_req_duration`):** `min=1.734 ms`, `avg=2.926 ms`, `p50=2.582 ms`, `p90=3.501 ms`, `p95=4.673 ms`, `p99=8.592 ms`, `p99.9=19.961 ms`, `max=228.046 ms` (TTFB `http_req_waiting`: `p50=2.534 ms`, `p95=4.626 ms`, `p99=8.548 ms`, `p99.9=19.902 ms`).
+- **Backend Resource & DB Stability (`240` samples):** Go RSS stayed flat (`20,408 KB` start, `19,768 KB` end, `19,476–21,424 KB` range, avg `20,147.4 KB` / ~`19.7 MiB`), FDs `41–93` (`53` start → `41` end), avg CPU `20.75%` user / `12.26%` sys / `12.63%` iowait / `54.41%` idle / `0.01%` steal, `0` samples with Postgres waits in `pg_stat_activity`, `1,260,001` orders (`COMPLETED` idempotency rows), and `252,023` `SENT` outbox events.
+
+| 5-Min Window | Requests | Throughput (req/s) | avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | p99.9 (ms) | max (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `00-05` | 104,875 | 349.58 | 2.859 | 2.540 | 4.666 | 8.903 | 15.989 | 30.995 |
+| `05-10` | 105,000 | 350.00 | 2.858 | 2.552 | 4.575 | 8.433 | 14.769 | 40.465 |
+| `10-15` | 105,000 | 350.00 | 2.857 | 2.551 | 4.383 | 8.259 | 17.184 | 73.608 |
+| `15-20` | 105,000 | 350.00 | 2.866 | 2.554 | 4.605 | 7.915 | 15.818 | 37.423 |
+| `20-25` | 104,998 | 349.99 | 2.896 | 2.552 | 4.819 | 8.095 | 15.836 | 38.506 |
+| `25-30` | 105,002 | 350.01 | 2.912 | 2.593 | 4.377 | 7.983 | 22.286 | 228.046 |
+| `30-35` | 105,000 | 350.00 | 2.940 | 2.590 | 4.686 | 8.578 | 22.465 | 53.381 |
+| `35-40` | 105,000 | 350.00 | 2.920 | 2.600 | 4.461 | 8.282 | 20.918 | 44.105 |
+| `40-45` | 105,000 | 350.00 | 2.922 | 2.603 | 4.416 | 8.380 | 19.430 | 43.561 |
+| `45-50` | 105,000 | 350.00 | 3.036 | 2.618 | 5.060 | 9.273 | 23.582 | 89.470 |
+| `50-55` | 105,001 | 350.00 | 3.034 | 2.613 | 5.064 | 9.955 | 22.905 | 59.167 |
+| `55-60` | 104,999 | 350.00 | 3.017 | 2.625 | 4.824 | 9.799 | 21.603 | 39.110 |
