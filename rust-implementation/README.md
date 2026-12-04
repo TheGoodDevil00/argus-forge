@@ -92,7 +92,6 @@ docker run --rm --network deploy_default argus-rust-bench --mode loadgen --host 
 
 | Scenario | Python Baseline ([`README.md`](../README.md)) | Go ([`go-implementation`](../go-implementation/README.md)) | Rust (Measured) | Rust vs. Python Delta | Errors |
 |---|---:|---:|---:|---:|---:|
-| **Baseline NullPool** (`c=32`, 1500 reqs) | `72.9 req/s` (`p50 436.91 ms`, `p99 489.22 ms`) | — | **`477.8 req/s`** (`p50 65.30 ms`, `p99 103.50 ms`) | **`+555.4%`** (`6.55x`), p50 `-85.1%` | `0` (`0.0%`) |
 | **Warm Pool** (`c=20`, 1200 reqs, warmed) | `242.5 req/s` (`p50 78.23 ms`, `p99 148.81 ms`) | `1,096.0 req/s` (`p50 16.66 ms`, `p99 44.50 ms`) | **`893.0 req/s`** (`p50 21.32 ms`, `p99 47.83 ms`)* | **`+268.2%`** (`3.68x`), p50 `-72.7%` | `0` (`0.0%`) |
 | **Warm Pool** (`c=32`, 1200 reqs) | `225.6 req/s` (`p50 133.09 ms`, `p99 245.09 ms`) | `979.6 req/s` (`p50 30.68 ms`, `p99 68.46 ms`) | **`941.3 req/s`** (`p50 33.34 ms`, `p99 55.09 ms`) | **`+317.2%`** (`4.17x`), p50 `-74.9%` | `0` (`0.0%`) |
 | **Idempotency Replay** (`c=64`, 1500 reqs) | `330.7 req/s` (`p50 179.86 ms`, `p99 316.91 ms`) | `1,612.2 req/s` (`p50 36.29 ms`, `p99 55.32 ms`) | **`1,372.5 req/s`** (`p50 44.44 ms`, `p99 71.62 ms`) | **`+315.0%`** (`4.15x`), p50 `-75.3%` | `0` (`0.0%`) |
@@ -116,7 +115,7 @@ docker run --rm --network deploy_default argus-rust-bench --mode loadgen --host 
 
 ### Measured k6 HTTP Results (2-vCPU Stack, 5-Run Mean, `axum` vs. Python & Go)
 
-Measured across 5 independent runs with `grafana/k6:latest` (`cpuset=2-11`) against `argus-bench --mode http_e2e_server` (`POST /orders`, `axum 0.8`, PgBouncer transaction mode, `OutboxRelay` 20% email) pinned to `cpuset=0,1` / `1024m` ([../benchmarks/k6/orders_bench.js](../benchmarks/k6/orders_bench.js)). All 5 runs recorded `0` errors, `0` dropped iterations for Go/Rust (`13` dropped in Python Run 4 `open_loop_150rps`), and `100` DB rows on `replay_c64`.
+Measured across 5 independent runs with `grafana/k6:2.4.0` (`cpuset=2-11`) against `argus-bench --mode http_e2e_server` (`POST /orders`, `axum 0.8`, PgBouncer transaction mode, `OutboxRelay` 20% email) pinned to `cpuset=0,1` / `1024m` ([../benchmarks/k6/orders_bench.js](../benchmarks/k6/orders_bench.js)). All 5 runs recorded `0` errors, `0` dropped iterations for Go/Rust (`13` dropped in Python Run 4 `open_loop_150rps`), and `100` DB rows on `replay_c64` (`k6_results.json` metadata: `git_commit=29ebd485d9af257bca35e27035308b125e7653c5`, `git_dirty=true`, WSL2 `Windows-11-10.0.26300-SP0`).
 
 | Scenario | Python k6 ([`README.md`](../README.md)) | Go k6 ([`go-implementation`](../go-implementation/README.md)) | Rust k6 (Measured) | Rust vs. Python Delta | Errors |
 |---|---:|---:|---:|---:|---:|
