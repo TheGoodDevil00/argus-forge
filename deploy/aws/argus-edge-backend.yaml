@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Single-AZ Graviton4 EC2 backend stack for Argus Forge (Python, Go, Rust + PgBouncer + Postgres + Caddy HTTPS) with S3 Gateway Endpoint and CloudWatch Essentials logs
+Description: Single-AZ Free-Tier-ready EC2 backend stack for Argus Forge (Python, Go, Rust + PgBouncer + Postgres + Caddy HTTPS) with S3 Gateway Endpoint and CloudWatch Essentials logs
 
 Metadata:
   AWSToolsMetrics:
@@ -26,17 +26,19 @@ Parameters:
     Description: Optional VPC route table ID to attach the free S3 Gateway VPC Endpoint
   InstanceType:
     Type: String
-    Default: c8g.large
+    Default: m7i-flex.large
     AllowedValues:
+      - m7i-flex.large
+      - c7i-flex.large
+      - t4g.small
+      - t4g.micro
       - c8g.large
       - m8g.large
-      - t4g.medium
-      - t4g.small
-    Description: Graviton arm64 EC2 instance type for hosting the 3 backends and DB stack
+    Description: EC2 instance type for hosting the 3 backends and DB stack (Free-Tier-eligible defaults)
   AmiId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
-    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
-    Description: SSM parameter path for latest Amazon Linux 2023 ARM64 AMI
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: SSM parameter path for latest Amazon Linux 2023 AMI matching instance architecture
   ArtifactBucketName:
     Type: String
     AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
@@ -48,7 +50,7 @@ Parameters:
 
 Conditions:
   IsBurstable: !Or
-    - !Equals [!Ref InstanceType, t4g.medium]
+    - !Equals [!Ref InstanceType, t4g.micro]
     - !Equals [!Ref InstanceType, t4g.small]
   CreateS3Endpoint: !Not [!Equals [!Ref RouteTableId, ""]]
 

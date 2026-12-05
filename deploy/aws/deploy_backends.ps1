@@ -5,7 +5,7 @@ param(
     [string]$VpcId = "vpc-REDACTED",
     [string]$SubnetId = "subnet-REDACTED",
     [string]$RouteTableId = "rtb-REDACTED",
-    [string]$InstanceType = "c8g.large",
+    [string]$InstanceType = "m7i-flex.large",
     [string]$AllowedWebOrigin = "*",
     [string]$UpdateCors = "",
     [switch]$Teardown
@@ -175,20 +175,31 @@ if ($UpdateCors -ne "") {
     exit 0
 }
 
-# Check if stack already exists to reuse ArtifactBucketName
+# Check if stack already exists to reuse ArtifactBucketName (or clean up ROLLBACK_COMPLETE)
 $bucketName = ""
 $existingRaw = Invoke-NativeQuiet {
     aws cloudformation describe-stacks --stack-name $StackName --region $Region --profile $Profile --output json
 }
 if ($LASTEXITCODE -eq 0 -and $existingRaw) {
     $st = (($existingRaw -join "`n") | ConvertFrom-Json).Stacks[0]
-    foreach ($p in $st.Parameters) {
-        if ($p.ParameterKey -eq "ArtifactBucketName") { $bucketName = $p.ParameterValue }
+    if ($st.StackStatus -eq "ROLLBACK_COMPLETE") {
+        Write-Host "Cleaning up previous ROLLBACK_COMPLETE stack '$StackName'..." -ForegroundColor Yellow
+        aws cloudformation delete-stack --stack-name $StackName --region $Region --profile $Profile
+        aws cloudformation wait stack-delete-complete --stack-name $StackName --region $Region --profile $Profile
+    } else {
+        foreach ($p in $st.Parameters) {
+            if ($p.ParameterKey -eq "ArtifactBucketName") { $bucketName = $p.ParameterValue }
+        }
     }
 }
 if (-not $bucketName) {
     $acct = aws sts get-caller-identity --profile $Profile --query "Account" --output text
     $bucketName = "argus-edge-$acct-$Region-" + (Get-Date -Format "yyyyMMddHHmm")
+}
+
+$amiPath = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+if ($InstanceType -match "^(t4g|c8g|m8g|c7g|m7g)") {
+    $amiPath = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
 }
 
 # Skip creating S3 Gateway Endpoint if VPC already has one
@@ -219,6 +230,7 @@ aws cloudformation deploy `
         SubnetId=$SubnetId `
         RouteTableId=$effectiveRouteTableId `
         InstanceType=$InstanceType `
+        AmiId=$amiPath `
         ArtifactBucketName=$bucketName `
         AllowedWebOrigin=$AllowedWebOrigin
 if ($LASTEXITCODE -ne 0) {
