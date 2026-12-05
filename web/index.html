@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Static edge console for Argus Forge order and health APIs. Watch orders, origin health, CDN cache headers, and browser timings.">
+  <meta name="color-scheme" content="light dark">
+  <title>Argus Forge · Edge Console</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2317191c'/%3E%3Ctext x='16' y='22' font-family='monospace' font-size='18' fill='%23f4f1e9' text-anchor='middle'%3EA%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./assets/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <div class="shell">
+    <aside class="rail" aria-label="Console navigation">
+      <a class="brand" href="./" aria-label="Argus Forge Edge Console home">
+        <span class="brand-mark" aria-hidden="true">A</span>
+        <span class="brand-text"><strong>Argus Forge</strong><small>edge console</small></span>
+      </a>
+
+      <nav class="rail-nav" aria-label="Sections">
+        <a class="nav-link is-active" href="#overview" data-nav>Overview</a>
+        <a class="nav-link" href="#orders" data-nav>Orders</a>
+        <a class="nav-link" href="#health" data-nav>Health</a>
+        <a class="nav-link" href="#requests" data-nav>Requests</a>
+      </nav>
+
+      <div class="rail-foot">
+        <p class="eyebrow">Backend</p>
+        <p class="rail-api mono" id="railApi">/api</p>
+        <p class="rail-note">Static frontend.<br>Python · Go · Rust.</p>
+        <button class="link-btn rail-settings" id="settingsBtn" type="button">Connection settings</button>
+      </div>
+    </aside>
+
+    <main class="main" id="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <p class="eyebrow">Overview / <span id="envLabel">live</span></p>
+          <h1>Delivery performance</h1>
+          <p class="lede">Orders, origin health, and edge cache telemetry from the Argus Forge API.</p>
+        </div>
+        <div class="topbar-actions">
+          <button class="chip chip-status" id="apiChip" data-status="unknown" type="button" title="Check API health">
+            <span class="dot" aria-hidden="true"></span><span id="apiChipText">API unknown</span>
+          </button>
+          <button class="btn btn-quiet" id="probeBtn" type="button">Probe edge</button>
+          <button class="btn btn-icon" id="themeBtn" type="button" aria-label="Toggle color theme" title="Toggle color theme"></button>
+          <button class="btn btn-icon" id="settingsBtnTop" type="button" aria-label="Connection settings" title="Connection settings">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="banner" id="demoBanner" hidden>
+        <span class="banner-tag">Demo</span>
+        <p>Preview data only. No requests are sent to the API.</p>
+        <a class="btn btn-small" href="./">Exit demo</a>
+      </div>
+
+      <div class="banner banner-warn" id="fileBanner" hidden>
+        <span class="banner-tag">Setup</span>
+        <p>This page must be served over HTTP. Run <code>npm run dev</code> in <code>web/</code> instead of opening the file directly.</p>
+      </div>
+
+      <section class="kpis" id="overview" aria-label="Session metrics">
+        <article class="kpi">
+          <p class="kpi-label">Orders captured <span class="kpi-hint">browser</span></p>
+          <p class="kpi-value" id="kpiOrders">0</p>
+          <p class="kpi-foot" id="kpiOrdersFoot">No responses yet</p>
+        </article>
+        <article class="kpi">
+          <p class="kpi-label">p50 response</p>
+          <p class="kpi-value"><span id="kpiP50">—</span><span class="unit" id="kpiP50Unit" hidden>ms</span></p>
+          <p class="kpi-foot" id="kpiP50Foot">—</p>
+        </article>
+        <article class="kpi">
+          <p class="kpi-label">p95 response</p>
+          <p class="kpi-value"><span id="kpiP95">—</span><span class="unit" id="kpiP95Unit" hidden>ms</span></p>
+          <p class="kpi-foot" id="kpiP95Foot">—</p>
+        </article>
+        <article class="kpi">
+          <p class="kpi-label">Error rate</p>
+          <p class="kpi-value"><span id="kpiErrors">—</span><span class="unit" id="kpiErrorsUnit" hidden>%</span></p>
+          <p class="kpi-foot" id="kpiErrorsFoot">No requests yet</p>
+        </article>
+      </section>
+
+      <section class="grid grid-main">
+        <article class="card order-card">
+          <div class="card-head">
+            <div><p class="eyebrow">Mutation</p><h2>Create order</h2></div>
+            <span class="endpoint">POST <span id="endpointOrders">/orders</span></span>
+          </div>
+          <form id="orderForm" class="order-form" novalidate>
+            <div class="field">
+              <label for="sku">SKU</label>
+              <select id="sku" name="sku"></select>
+            </div>
+            <div class="field" id="customSkuField" hidden>
+              <label for="customSku">Custom SKU</label>
+              <input id="customSku" name="customSku" type="text" maxlength="64" autocomplete="off" placeholder="plan-enterprise">
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="quantity">Orders to send</label>
+                <input id="quantity" name="quantity" type="number" min="1" max="20" step="1" value="1" inputmode="numeric">
+              </div>
+              <label class="switch" id="sendEmailRow">
+                <input id="sendEmail" name="sendEmail" type="checkbox">
+                <span class="switch-track" aria-hidden="true"></span>
+                <span class="switch-text">Forward email side-effect</span>
+              </label>
+            </div>
+            <button class="btn btn-primary btn-block" id="createBtn" type="submit">Create order</button>
+            <p class="hint">One <code>Idempotency-Key</code> per request. Extra <code>send_email</code> is ignored by the reference adapters unless supported.</p>
+          </form>
+          <div class="code-block">
+            <div class="code-head"><span>Last response</span><button class="link-btn" id="copyResponseBtn" type="button">Copy</button></div>
+            <pre id="lastResponse">No requests yet.</pre>
+          </div>
+        </article>
+
+        <article class="card perf-card">
+          <div class="card-head">
+            <div><p class="eyebrow">Browser timing</p><h2>Response latency</h2></div>
+            <span class="muted mono" id="sampleCount">0 samples</span>
+          </div>
+          <div class="perf-stats">
+            <div><span class="stat-label">p50</span><strong id="perfP50">—</strong></div>
+            <div><span class="stat-label">p95</span><strong id="perfP95">—</strong></div>
+            <div><span class="stat-label">min</span><strong id="perfMin">—</strong></div>
+            <div><span class="stat-label">max</span><strong id="perfMax">—</strong></div>
+          </div>
+          <div class="spark" id="sparkline" aria-label="Latency over recent requests"></div>
+          <div class="last-request" id="lastRequest">
+            <p class="empty-inline">Waiting for the first request.</p>
+          </div>
+        </article>
+      </section>
+      <section class="card" id="orders">
+        <div class="card-head">
+          <div><p class="eyebrow">POST responses</p><h2>Orders</h2></div>
+          <div class="table-tools">
+            <label class="search"><span class="sr-only">Filter orders</span><input id="orderSearch" type="search" placeholder="Filter by order or SKU" autocomplete="off"></label>
+            <button class="btn btn-quiet btn-small" id="clearOrdersBtn" type="button">Clear</button>
+          </div>
+        </div>
+        <p class="section-note">The reference API has no <code>GET /orders</code>. Rows below are captured from successful responses in this browser. Replay sends the original <code>Idempotency-Key</code> to prove deduplication.</p>
+        <div class="table-wrap">
+          <table class="data-table" id="ordersTable">
+            <thead><tr><th>Order</th><th>SKU</th><th>API</th><th>Status</th><th>Latency</th><th>Edge</th><th>Created</th><th class="th-actions"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody id="ordersBody"></tbody>
+          </table>
+          <div class="empty" id="ordersEmpty">
+            <p class="empty-title">No orders captured yet</p>
+            <p>Create an order to see the real API response, latency, and edge headers.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="grid grid-split" id="health">
+        <article class="card health-card">
+          <div class="card-head">
+            <div><p class="eyebrow">GET <span id="endpointHealth">/healthz</span></p><h2>Origin health</h2></div>
+            <button class="btn btn-quiet btn-small" id="healthBtn" type="button">Check now</button>
+          </div>
+          <div class="health-state">
+            <span class="dot dot-lg" id="healthDot" data-status="unknown" aria-hidden="true"></span>
+            <div><p class="health-label" id="healthLabel">Not checked</p><p class="muted" id="healthMeta">—</p></div>
+          </div>
+          <div class="component-list" id="healthComponents"></div>
+        </article>
+
+        <article class="card edge-card" id="edge">
+          <div class="card-head">
+            <div><p class="eyebrow">CDN probe</p><h2>Edge delivery</h2></div>
+            <button class="btn btn-quiet btn-small" id="probeBtn2" type="button">Probe</button>
+          </div>
+          <div class="edge-grid">
+            <div><span class="stat-label">Cache</span><strong id="edgeCache">—</strong></div>
+            <div><span class="stat-label">POP</span><strong id="edgePop">—</strong></div>
+            <div><span class="stat-label">Age</span><strong id="edgeAge">—</strong></div>
+            <div><span class="stat-label">TTFB</span><strong id="edgeTtfb">—</strong></div>
+          </div>
+          <div class="timing" id="pageTiming"></div>
+          <p class="section-note">Probes <span class="mono" id="edgePath">./index.html</span> with the browser cache enabled, so CDN cache headers can be read.</p>
+        </article>
+      </section>
+
+      <section class="card" id="requests">
+        <div class="card-head">
+          <div><p class="eyebrow">Session</p><h2>Request log</h2></div>
+          <div class="table-tools">
+            <button class="btn btn-quiet btn-small" id="exportBtn" type="button">Export JSON</button>
+          </div>
+        </div>
+        <div class="table-wrap table-wrap-tall">
+          <table class="data-table" id="requestsTable">
+            <thead><tr><th>Time</th><th>Request</th><th>Status</th><th>Duration</th><th>Cache</th><th>POP</th><th>Size</th><th class="th-actions"><span class="sr-only">Details</span></th></tr></thead>
+            <tbody id="requestsBody"></tbody>
+          </table>
+          <div class="empty" id="requestsEmpty">
+            <p class="empty-title">No requests yet</p>
+            <p>Health checks and order submissions appear here with CDN headers and timing.</p>
+          </div>
+        </div>
+      </section>
+
+      <footer class="page-foot">
+        <p id="footNote">Order history is local to this browser. The reference API exposes <code>POST /orders</code> and <code>GET /healthz</code>.</p>
+        <p class="mono" id="footApi">API /api</p>
+      </footer>
+    </main>
+  </div>
+
+  <dialog id="settingsDialog" aria-labelledby="settingsTitle">
+    <form id="settingsForm" novalidate>
+      <div class="dialog-head">
+        <div><p class="eyebrow">Connection</p><h2 id="settingsTitle">API settings</h2></div>
+        <button class="btn btn-icon" id="closeSettingsBtn" type="button" aria-label="Close settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <div class="field">
+          <label for="setApi">API base URL</label>
+          <input id="setApi" name="setApi" type="text" spellcheck="false" placeholder="/api">
+          <p class="hint">Use <code>/api</code> behind the CDN or dev proxy, or a full origin such as <code>https://api.example.com</code>. Cross-origin APIs must send CORS headers.</p>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="setTimeout">Request timeout (ms)</label>
+            <input id="setTimeout" name="setTimeout" type="number" min="1000" max="60000" step="500">
+          </div>
+          <div class="field">
+            <label for="setPoll">Health poll (ms)</label>
+            <input id="setPoll" name="setPoll" type="number" min="5000" max="300000" step="1000">
+          </div>
+        </div>
+        <div class="field">
+          <label for="setListPath">Optional order list path</label>
+          <input id="setListPath" name="setListPath" type="text" spellcheck="false" placeholder="Leave blank for the reference API">
+          <p class="hint">Only used when the backend exposes a read endpoint. The Python, Go, and Rust examples do not.</p>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button class="link-btn" id="demoBtn" type="button">Load demo preview</button>
+        <span class="dialog-spacer"></span>
+        <button class="btn btn-quiet btn-small" id="resetSettingsBtn" type="button">Reset</button>
+        <button class="btn btn-quiet btn-small" id="testSettingsBtn" type="button">Test</button>
+        <button class="btn btn-primary btn-small" id="saveSettingsBtn" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="detailDialog" aria-labelledby="detailTitle">
+    <div class="dialog-head">
+      <div><p class="eyebrow">Inspector</p><h2 id="detailTitle">Request</h2></div>
+      <button class="btn btn-icon" id="closeDetailBtn" type="button" aria-label="Close details">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="dialog-body" id="detailBody"></div>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+
+  <script>
+    if (location.protocol === "file:") {
+      document.getElementById("fileBanner").hidden = false;
+    }
+  </script>
+  <script type="module" src="./assets/app.js"></script>
+</body>
+</html>

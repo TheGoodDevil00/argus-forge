@@ -16,6 +16,8 @@ htmlcov/
 # Packaging & build artifacts
 build/
 dist/
+web/dist/
+web/.cloudflare/
 *.egg-info/
 *.egg
 

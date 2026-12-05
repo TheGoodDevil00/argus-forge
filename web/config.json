@@ -1,0 +1,25 @@
+{
+  "brand": {
+    "name": "Argus Forge",
+    "product": "Edge Console"
+  },
+  "apiBaseUrl": "/api",
+  "orders": {
+    "createPath": "/orders",
+    "listPath": null
+  },
+  "health": {
+    "path": "/healthz",
+    "pollMs": 15000
+  },
+  "requestTimeoutMs": 10000,
+  "skuOptions": ["plan-0", "plan-1", "plan-2", "plan-3", "plan-4"],
+  "defaultSku": "plan-0",
+  "sendEmail": {
+    "enabled": true,
+    "field": "send_email",
+    "default": false
+  },
+  "edgeProbePath": "./index.html",
+  "demoMode": false
+}
