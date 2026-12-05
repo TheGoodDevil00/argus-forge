@@ -302,3 +302,68 @@ func TestRateLimiterAndIdempotencyDefaultsAndWorkerStopCancel(t *testing.T) {
 		t.Fatalf("queued job ran after WorkerPool Stop canceled worker context")
 	}
 }
+
+type blockingWriter struct {
+	gate chan struct{}
+}
+
+func (b *blockingWriter) Write(p []byte) (int, error) {
+	<-b.gate
+	return len(p), nil
+}
+
+func TestGoLoggerStackTraceGatingAndNonBlockingAsyncWriter(t *testing.T) {
+	var buf strings.Builder
+	logger := core.NewJsonLogger(core.LoggerConfig{
+		Name:   "log-gate",
+		Level:  core.LevelInfo,
+		Writer: &buf,
+	})
+	logger.Error(context.Background(), "not found", nil, core.NotFoundError("missing", nil))
+	var expectedRec map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(buf.String())), &expectedRec); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	errObj := expectedRec["error"].(map[string]any)
+	tb, _ := errObj["traceback"].(string)
+	if strings.Contains(tb, "goroutine ") {
+		t.Fatalf("expected ArgusError NotFound traceback to omit runtime stack by default, got %q", tb)
+	}
+
+	buf.Reset()
+	logger.Error(context.Background(), "raw err", nil, errors.New("unexpected failure"))
+	var rawRec map[string]any
+	_ = json.Unmarshal([]byte(strings.TrimSpace(buf.String())), &rawRec)
+	rawTb, _ := rawRec["error"].(map[string]any)["traceback"].(string)
+	if !strings.Contains(rawTb, "goroutine ") {
+		t.Fatalf("expected non-Argus error to include stack trace, got %q", rawTb)
+	}
+
+	buf.Reset()
+	stackLogger := core.NewJsonLogger(core.LoggerConfig{
+		Name:              "log-stack",
+		Level:             core.LevelInfo,
+		Writer:            &buf,
+		IncludeStackTrace: true,
+	})
+	stackLogger.Error(context.Background(), "forced stack", nil, core.NotFoundError("missing", nil))
+	var forcedRec map[string]any
+	_ = json.Unmarshal([]byte(strings.TrimSpace(buf.String())), &forcedRec)
+	forcedTb, _ := forcedRec["error"].(map[string]any)["traceback"].(string)
+	if !strings.Contains(forcedTb, "goroutine ") {
+		t.Fatalf("expected IncludeStackTrace=true to include stack trace, got %q", forcedTb)
+	}
+
+	gate := make(chan struct{})
+	aw := core.NewAsyncLogWriter(&blockingWriter{gate: gate}, 1)
+	for range 10 {
+		if _, err := aw.Write([]byte("line\n")); err != nil {
+			t.Fatalf("AsyncLogWriter.Write failed: %v", err)
+		}
+	}
+	if aw.Dropped() == 0 {
+		t.Fatalf("expected non-blocking AsyncLogWriter to drop overflowed writes when sink is stalled")
+	}
+	close(gate)
+	_ = aw.Close()
+}

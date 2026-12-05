@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // LogLevel represents structured log severity.
@@ -64,23 +65,25 @@ func ParseLogLevel(raw string) (LogLevel, error) {
 
 // LoggerConfig configures structured JSON logging.
 type LoggerConfig struct {
-	Name        string
-	Level       LogLevel
-	Service     string
-	Environment string
-	Writer      io.Writer
-	Clock       Clock
+	Name              string
+	Level             LogLevel
+	Service           string
+	Environment       string
+	Writer            io.Writer
+	Clock             Clock
+	IncludeStackTrace bool
 }
 
 // JsonLogger emits single-line compact UTF-8 JSON records per spec/components/errors-and-telemetry.md.
 type JsonLogger struct {
-	mu          sync.Mutex
-	name        string
-	level       LogLevel
-	service     string
-	environment string
-	writer      io.Writer
-	clock       Clock
+	mu                sync.Mutex
+	name              string
+	level             LogLevel
+	service           string
+	environment       string
+	writer            io.Writer
+	clock             Clock
+	includeStackTrace bool
 }
 
 // NewJsonLogger creates a JsonLogger with sensible defaults.
@@ -108,12 +111,13 @@ func NewJsonLogger(cfg LoggerConfig) *JsonLogger {
 		clk = DefaultClock
 	}
 	return &JsonLogger{
-		name:        name,
-		level:       cfg.Level,
-		service:     service,
-		environment: env,
-		writer:      w,
-		clock:       clk,
+		name:              name,
+		level:             cfg.Level,
+		service:           service,
+		environment:       env,
+		writer:            w,
+		clock:             clk,
+		includeStackTrace: cfg.IncludeStackTrace,
 	}
 }
 
@@ -125,12 +129,13 @@ func (l *JsonLogger) Child(name string) *JsonLogger {
 		name = "argus_forge." + name
 	}
 	return &JsonLogger{
-		name:        name,
-		level:       l.level,
-		service:     l.service,
-		environment: l.environment,
-		writer:      l.writer,
-		clock:       l.clock,
+		name:              name,
+		level:             l.level,
+		service:           l.service,
+		environment:       l.environment,
+		writer:            l.writer,
+		clock:             l.clock,
+		includeStackTrace: l.includeStackTrace,
 	}
 }
 
@@ -157,12 +162,17 @@ func (l *JsonLogger) FormatRecord(
 		payload["fields"] = maps.Clone(fields)
 	}
 	if err != nil {
+		var ae *ArgusError
+		isArgus := errors.As(err, &ae)
+		traceback := err.Error()
+		if l.includeStackTrace || !isArgus || ae.Code == CodeUnknown {
+			traceback = string(debug.Stack())
+		}
 		errPayload := map[string]any{
 			"type":      fmt.Sprintf("%T", err),
-			"traceback": string(debug.Stack()),
+			"traceback": traceback,
 		}
-		var ae *ArgusError
-		if errors.As(err, &ae) {
+		if isArgus {
 			maps.Copy(errPayload, ae.ToMap())
 		} else {
 			errPayload["message"] = err.Error()
@@ -211,12 +221,13 @@ func (l *JsonLogger) Error(ctx context.Context, msg string, fields map[string]an
 	l.Log(ctx, LevelError, msg, fields, err)
 }
 
-// AsyncLogWriter offloads log writes to a dedicated background goroutine with bounded queue capacity.
+// AsyncLogWriter offloads log writes to a dedicated background goroutine with bounded non-blocking queue capacity.
 type AsyncLogWriter struct {
-	ch     chan []byte
-	writer io.Writer
-	done   chan struct{}
-	once   sync.Once
+	ch      chan []byte
+	writer  io.Writer
+	done    chan struct{}
+	once    sync.Once
+	dropped atomic.Uint64
 }
 
 // NewAsyncLogWriter spawns a background writer goroutine draining up to maxQueueSize lines.
@@ -244,8 +255,17 @@ func NewAsyncLogWriter(w io.Writer, maxQueueSize int) *AsyncLogWriter {
 func (aw *AsyncLogWriter) Write(p []byte) (int, error) {
 	cp := make([]byte, len(p))
 	copy(cp, p)
-	aw.ch <- cp
+	select {
+	case aw.ch <- cp:
+	default:
+		aw.dropped.Add(1)
+	}
 	return len(p), nil
+}
+
+// Dropped returns the number of log records dropped when the bounded queue was full.
+func (aw *AsyncLogWriter) Dropped() uint64 {
+	return aw.dropped.Load()
 }
 
 // Close flushes remaining queued log records and stops the background goroutine.
