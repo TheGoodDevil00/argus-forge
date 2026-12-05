@@ -124,15 +124,16 @@ func (w *OutboxWriter) Enqueue(
 
 // OutboxRelayConfig configures a 3-phase SKIP LOCKED outbox relay.
 type OutboxRelayConfig struct {
-	Name                string
-	BatchSize           int
-	PollIntervalSeconds float64
-	LeaseSeconds        float64
-	HandlerConcurrency  int
-	Backoff             resilience.BackoffStrategy
-	Clock               core.Clock
-	Metrics             core.Metrics
-	Logger              *core.JsonLogger
+	Name                   string
+	BatchSize              int
+	PollIntervalSeconds    float64
+	MaxPollIntervalSeconds float64
+	LeaseSeconds           float64
+	HandlerConcurrency     int
+	Backoff                resilience.BackoffStrategy
+	Clock                  core.Clock
+	Metrics                core.Metrics
+	Logger                 *core.JsonLogger
 }
 
 // OutboxRelay implements the 3-phase Claim / Dispatch / Finalize transactional outbox worker.
@@ -141,6 +142,7 @@ type OutboxRelay struct {
 	name               string
 	batchSize          int
 	pollInterval       float64
+	maxPollInterval    float64
 	leaseSeconds       float64
 	handlerConcurrency int
 	backoff            resilience.BackoffStrategy
@@ -177,6 +179,13 @@ func NewOutboxRelay(engine *DatabaseEngine, cfg OutboxRelayConfig) (*OutboxRelay
 	if math.IsNaN(cfg.PollIntervalSeconds) || math.IsInf(cfg.PollIntervalSeconds, 0) || cfg.PollIntervalSeconds <= 0 {
 		return nil, core.ConfigurationError("poll_interval_seconds must be > 0", nil)
 	}
+	maxPoll := cfg.MaxPollIntervalSeconds
+	if maxPoll == 0 {
+		maxPoll = cfg.PollIntervalSeconds
+	}
+	if math.IsNaN(maxPoll) || math.IsInf(maxPoll, 0) || maxPoll < cfg.PollIntervalSeconds {
+		return nil, core.ConfigurationError("max_poll_interval_seconds must be >= poll_interval_seconds", nil)
+	}
 	if cfg.LeaseSeconds == 0 {
 		cfg.LeaseSeconds = 30.0
 	}
@@ -207,6 +216,7 @@ func NewOutboxRelay(engine *DatabaseEngine, cfg OutboxRelayConfig) (*OutboxRelay
 		name:               cfg.Name,
 		batchSize:          cfg.BatchSize,
 		pollInterval:       cfg.PollIntervalSeconds,
+		maxPollInterval:    maxPoll,
 		leaseSeconds:       cfg.LeaseSeconds,
 		handlerConcurrency: cfg.HandlerConcurrency,
 		backoff:            cfg.Backoff,
@@ -525,6 +535,7 @@ func (r *OutboxRelay) ProcessOnce(ctx context.Context) (int, error) {
 
 func (r *OutboxRelay) runLoop(ctx context.Context, done chan struct{}) {
 	defer close(done)
+	currentInterval := r.pollInterval
 	for {
 		select {
 		case <-ctx.Done():
@@ -543,18 +554,55 @@ func (r *OutboxRelay) runLoop(ctx context.Context, done chan struct{}) {
 			count = 0
 		}
 
-		if count >= r.batchSize {
-			continue
+		if count > 0 {
+			currentInterval = r.pollInterval
+			if count >= r.batchSize {
+				continue
+			}
 		}
 
-		timer := time.NewTimer(time.Duration(r.pollInterval * float64(time.Second)))
+		timer := time.NewTimer(time.Duration(currentInterval * float64(time.Second)))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
 		}
+		if count == 0 {
+			nextInterval := currentInterval * 2.0
+			if nextInterval > r.maxPollInterval {
+				nextInterval = r.maxPollInterval
+			}
+			currentInterval = nextInterval
+		}
 	}
+}
+
+// CleanupSent deletes up to batchSize SENT outbox rows older than olderThanSeconds.
+func (r *OutboxRelay) CleanupSent(ctx context.Context, olderThanSeconds float64, batchSize int) (int64, error) {
+	if math.IsNaN(olderThanSeconds) || math.IsInf(olderThanSeconds, 0) || olderThanSeconds < 0 {
+		return 0, core.ConfigurationError("older_than_seconds must be a finite number >= 0", map[string]any{
+			"older_than_seconds": olderThanSeconds,
+		})
+	}
+	if batchSize < 1 {
+		return 0, core.ConfigurationError("batch_size must be >= 1", map[string]any{"batch_size": batchSize})
+	}
+	cutoff := r.clock.UTCNow().Add(-time.Duration(olderThanSeconds * float64(time.Second)))
+	return SessionScope(ctx, r.engine, SessionOptions{}, func(c context.Context, tx pgx.Tx) (int64, error) {
+		tag, err := tx.Exec(
+			c,
+			`DELETE FROM argus_outbox_events WHERE id IN (
+				SELECT id FROM argus_outbox_events WHERE status = 'SENT' AND sent_at <= $1 LIMIT $2
+			)`,
+			cutoff,
+			batchSize,
+		)
+		if err != nil {
+			return 0, err
+		}
+		return tag.RowsAffected(), nil
+	})
 }
 
 // Start launches the background polling relay loop (idempotent).

@@ -227,3 +227,31 @@ func TestReadWriteRouterAZLocality(t *testing.T) {
 		t.Fatalf("expected primary fallback, got %s", name)
 	}
 }
+
+func TestOutboxRelayConfigValidationAndCleanupSentArgs(t *testing.T) {
+	dsn := core.NewSecretStr("postgresql://argus:argus@localhost:5432/argus_forge")
+	eng, err := db.NewDatabaseEngine(db.DefaultDatabaseSettings(dsn), "pg", nil, nil, nil)
+	if err != nil {
+		t.Fatalf("NewDatabaseEngine: %v", err)
+	}
+	if _, err := db.NewOutboxRelay(eng, db.OutboxRelayConfig{
+		PollIntervalSeconds:    1.0,
+		MaxPollIntervalSeconds: 0.5,
+	}); !core.HasCode(err, core.CodeConfiguration) {
+		t.Fatalf("expected ConfigurationError when MaxPollIntervalSeconds < PollIntervalSeconds, got %v", err)
+	}
+
+	relay, err := db.NewOutboxRelay(eng, db.OutboxRelayConfig{
+		PollIntervalSeconds:    0.1,
+		MaxPollIntervalSeconds: 2.0,
+	})
+	if err != nil {
+		t.Fatalf("NewOutboxRelay: %v", err)
+	}
+	if _, err := relay.CleanupSent(context.Background(), -1.0, 100); !core.HasCode(err, core.CodeConfiguration) {
+		t.Fatalf("expected ConfigurationError for negative olderThanSeconds, got %v", err)
+	}
+	if _, err := relay.CleanupSent(context.Background(), 60.0, 0); !core.HasCode(err, core.CodeConfiguration) {
+		t.Fatalf("expected ConfigurationError for batchSize=0, got %v", err)
+	}
+}

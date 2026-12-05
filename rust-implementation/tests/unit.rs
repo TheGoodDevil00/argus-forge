@@ -852,3 +852,50 @@ fn read_write_router_az_locality() {
     .with_local_availability_zone("ap-south-1a");
     assert_eq!(router_fb.select_read_engine(None).0, "primary");
 }
+
+#[tokio::test]
+async fn outbox_relay_backoff_and_cleanup_sent_validation() {
+    use argus_forge::OutboxRelay;
+    use argus_forge::db::outbox::OutboxRelayConfig;
+
+    let eng = Arc::new(
+        DatabaseEngine::new(
+            DatabaseSettings::new(SecretStr::new(
+                "postgresql://argus:argus@localhost:5432/argus_forge",
+            )),
+            "pg",
+            None,
+            None,
+            None,
+        )
+        .unwrap(),
+    );
+
+    let bad = OutboxRelay::new(
+        eng.clone(),
+        OutboxRelayConfig {
+            poll_interval_seconds: 1.0,
+            max_poll_interval_seconds: Some(0.5),
+            ..Default::default()
+        },
+    );
+    assert!(bad.is_err());
+
+    let relay = OutboxRelay::new(
+        eng,
+        OutboxRelayConfig {
+            poll_interval_seconds: 0.1,
+            max_poll_interval_seconds: Some(2.0),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        relay.cleanup_sent(-1.0, 100).await.unwrap_err().code,
+        ErrorCode::Configuration
+    );
+    assert_eq!(
+        relay.cleanup_sent(60.0, 0).await.unwrap_err().code,
+        ErrorCode::Configuration
+    );
+}

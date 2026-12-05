@@ -334,3 +334,97 @@ def test_read_write_router_az_locality_preference_and_fallback() -> None:
     # All replicas unhealthy -> fallback to primary.
     rep_remote.healthy = False
     assert router.select_read_factory()[0] == "primary"
+
+
+async def test_outbox_relay_backoff_validation_cleanup_sent_and_batched_finalize() -> None:
+    tx_events: list[str] = []
+    executed_sqls: list[str] = []
+
+    class FakeResult:
+        rowcount = 2
+
+        def mappings(self) -> FakeResult:
+            return self
+
+        def all(self) -> list[dict[str, object]]:
+            return [
+                {
+                    "id": 1,
+                    "topic": "mail.send",
+                    "payload_json": '{"n":1}',
+                    "correlation_id": "c1",
+                    "attempts": 0,
+                    "max_attempts": 3,
+                    "claim_version": 0,
+                },
+                {
+                    "id": 2,
+                    "topic": "mail.send",
+                    "payload_json": '{"n":2}',
+                    "correlation_id": "c2",
+                    "attempts": 0,
+                    "max_attempts": 3,
+                    "claim_version": 0,
+                },
+            ]
+
+    class FakeTx:
+        async def __aenter__(self) -> None:
+            tx_events.append("begin")
+
+        async def __aexit__(self, *args: object) -> None:
+            tx_events.append("commit")
+
+    class FakeSession:
+        bind = None
+
+        def begin(self) -> FakeTx:
+            return FakeTx()
+
+        async def execute(self, stmt, params=None) -> FakeResult:  # type: ignore[no-untyped-def]
+            executed_sqls.append(str(stmt))
+            return FakeResult()
+
+    class CleanFactory:
+        def __call__(self) -> CleanFactory:
+            return self
+
+        async def __aenter__(self) -> FakeSession:
+            return FakeSession()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    with pytest.raises(ConfigurationError):
+        OutboxRelay(
+            CleanFactory(),  # type: ignore[arg-type]
+            poll_interval_seconds=1.0,
+            max_poll_interval_seconds=0.5,
+        )
+
+    relay = OutboxRelay(
+        CleanFactory(),  # type: ignore[arg-type]
+        poll_interval_seconds=0.1,
+        max_poll_interval_seconds=1.0,
+        clock=FakeClock(),
+    )
+
+    with pytest.raises(ConfigurationError):
+        await relay.cleanup_sent(older_than_seconds=-1.0)
+    with pytest.raises(ConfigurationError):
+        await relay.cleanup_sent(batch_size=0)
+
+    deleted = await relay.cleanup_sent(older_than_seconds=60.0, batch_size=500)
+    assert deleted == 2
+    assert any("DELETE FROM argus_outbox_events" in sql for sql in executed_sqls)
+
+    tx_events.clear()
+
+    async def fast_handler(ev: OutboxEvent) -> None:
+        return None
+
+    relay.register_handler("mail.send", fast_handler)
+    claimed_count = await relay.process_once()
+    assert claimed_count == 2
+    # 1 tx for claim + 1 batched tx for finalizing both completed items.
+    assert tx_events == ["begin", "commit", "begin", "commit"]

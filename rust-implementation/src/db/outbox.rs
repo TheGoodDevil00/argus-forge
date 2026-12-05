@@ -151,6 +151,7 @@ pub struct OutboxRelayConfig {
     pub name: String,
     pub batch_size: i64,
     pub poll_interval_seconds: f64,
+    pub max_poll_interval_seconds: Option<f64>,
     pub lease_seconds: f64,
     pub handler_concurrency: usize,
     pub backoff: Option<Arc<dyn BackoffStrategy>>,
@@ -164,6 +165,7 @@ impl Default for OutboxRelayConfig {
             name: "outbox_relay".to_owned(),
             batch_size: 50,
             poll_interval_seconds: 0.5,
+            max_poll_interval_seconds: None,
             lease_seconds: 30.0,
             handler_concurrency: 10,
             backoff: None,
@@ -185,6 +187,7 @@ pub struct OutboxRelay {
     name: String,
     batch_size: i64,
     poll_interval_seconds: f64,
+    max_poll_interval_seconds: f64,
     lease_seconds: f64,
     handler_concurrency: usize,
     backoff: Arc<dyn BackoffStrategy>,
@@ -203,6 +206,14 @@ impl OutboxRelay {
         if !cfg.poll_interval_seconds.is_finite() || cfg.poll_interval_seconds <= 0.0 {
             return Err(ArgusError::configuration(
                 "poll_interval_seconds must be > 0",
+            ));
+        }
+        let max_poll = cfg
+            .max_poll_interval_seconds
+            .unwrap_or(cfg.poll_interval_seconds);
+        if !max_poll.is_finite() || max_poll < cfg.poll_interval_seconds {
+            return Err(ArgusError::configuration(
+                "max_poll_interval_seconds must be finite and >= poll_interval_seconds",
             ));
         }
         if !cfg.lease_seconds.is_finite() || cfg.lease_seconds <= 0.0 {
@@ -226,6 +237,7 @@ impl OutboxRelay {
             },
             batch_size: cfg.batch_size,
             poll_interval_seconds: cfg.poll_interval_seconds,
+            max_poll_interval_seconds: max_poll,
             lease_seconds: cfg.lease_seconds,
             handler_concurrency: cfg.handler_concurrency,
             backoff,
@@ -391,27 +403,12 @@ impl OutboxRelay {
                 }
             }
 
+            let mut dead_letters: Vec<(&OutboxEvent, i32, &str)> = Vec::new();
+            let mut retries: Vec<(&OutboxEvent, i32, DateTime<Utc>, &str)> = Vec::new();
             for (ev, err_msg) in &failed {
                 let next_attempt = ev.attempts + 1;
                 if next_attempt >= ev.max_attempts {
-                    let affected = db_tx
-                        .execute_counting_typed(
-                            "UPDATE argus_outbox_events SET status = 'DEAD_LETTER', lease_until = NULL, attempts = $1, last_error = $2 WHERE id = $3 AND status = 'PROCESSING' AND claim_version = $4",
-                            &[
-                                (&next_attempt as &(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type::INT4),
-                                (err_msg, tokio_postgres::types::Type::TEXT),
-                                (&ev.id, tokio_postgres::types::Type::INT8),
-                                (&ev.claim_version, tokio_postgres::types::Type::INT4),
-                            ],
-                        )
-                        .await?;
-                    if affected > 0 {
-                        self.metrics.increment(
-                            "outbox_dead_letter_total",
-                            1.0,
-                            Some(&[("topic", ev.topic.as_str())]),
-                        );
-                    }
+                    dead_letters.push((ev, next_attempt, err_msg.as_str()));
                 } else {
                     let delay = self
                         .backoff
@@ -419,25 +416,102 @@ impl OutboxRelay {
                         .unwrap_or(1.0);
                     let delay_ns = (delay * 1_000_000_000.0).round() as i64;
                     let avail = now + ChronoDuration::nanoseconds(delay_ns);
-                    let affected = db_tx
-                        .execute_counting_typed(
-                            "UPDATE argus_outbox_events SET status = 'PENDING', lease_until = NULL, attempts = $1, available_at = $2, last_error = $3 WHERE id = $4 AND status = 'PROCESSING' AND claim_version = $5",
-                            &[
-                                (&next_attempt as &(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type::INT4),
-                                (&avail, tokio_postgres::types::Type::TIMESTAMPTZ),
-                                (err_msg, tokio_postgres::types::Type::TEXT),
-                                (&ev.id, tokio_postgres::types::Type::INT8),
-                                (&ev.claim_version, tokio_postgres::types::Type::INT4),
-                            ],
-                        )
-                        .await?;
-                    if affected > 0 {
-                        self.metrics.increment(
-                            "outbox_retried_total",
-                            1.0,
-                            Some(&[("topic", ev.topic.as_str())]),
-                        );
-                    }
+                    retries.push((ev, next_attempt, avail, err_msg.as_str()));
+                }
+            }
+
+            if dead_letters.len() == 1 {
+                let (ev, next_attempt, err_msg) = dead_letters[0];
+                let affected = db_tx
+                    .execute_counting_typed(
+                        "UPDATE argus_outbox_events SET status = 'DEAD_LETTER', lease_until = NULL, attempts = $1, last_error = $2 WHERE id = $3 AND status = 'PROCESSING' AND claim_version = $4",
+                        &[
+                            (&next_attempt as &(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type::INT4),
+                            (&err_msg, tokio_postgres::types::Type::TEXT),
+                            (&ev.id, tokio_postgres::types::Type::INT8),
+                            (&ev.claim_version, tokio_postgres::types::Type::INT4),
+                        ],
+                    )
+                    .await?;
+                if affected > 0 {
+                    self.metrics.increment(
+                        "outbox_dead_letter_total",
+                        1.0,
+                        Some(&[("topic", ev.topic.as_str())]),
+                    );
+                }
+            } else if dead_letters.len() > 1 {
+                let ids: Vec<i64> = dead_letters.iter().map(|(e, _, _)| e.id).collect();
+                let vers: Vec<i32> = dead_letters.iter().map(|(e, _, _)| e.claim_version).collect();
+                let attempts: Vec<i32> = dead_letters.iter().map(|(_, a, _)| *a).collect();
+                let errors: Vec<&str> = dead_letters.iter().map(|(_, _, msg)| *msg).collect();
+                let updated = db_tx
+                    .query_typed(
+                        "UPDATE argus_outbox_events AS e SET status = 'DEAD_LETTER', lease_until = NULL, attempts = v.attempts, last_error = v.last_error FROM UNNEST($1::bigint[], $2::int4[], $3::int4[], $4::text[]) AS v(id, ver, attempts, last_error) WHERE e.id = v.id AND e.status = 'PROCESSING' AND e.claim_version = v.ver RETURNING e.topic",
+                        &[
+                            (&ids as &(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type::INT8_ARRAY),
+                            (&vers, tokio_postgres::types::Type::INT4_ARRAY),
+                            (&attempts, tokio_postgres::types::Type::INT4_ARRAY),
+                            (&errors, tokio_postgres::types::Type::TEXT_ARRAY),
+                        ],
+                    )
+                    .await?;
+                for row in updated {
+                    let topic: String = row.get(0);
+                    self.metrics.increment(
+                        "outbox_dead_letter_total",
+                        1.0,
+                        Some(&[("topic", topic.as_str())]),
+                    );
+                }
+            }
+
+            if retries.len() == 1 {
+                let (ev, next_attempt, avail, err_msg) = retries[0];
+                let affected = db_tx
+                    .execute_counting_typed(
+                        "UPDATE argus_outbox_events SET status = 'PENDING', lease_until = NULL, attempts = $1, available_at = $2, last_error = $3 WHERE id = $4 AND status = 'PROCESSING' AND claim_version = $5",
+                        &[
+                            (&next_attempt as &(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type::INT4),
+                            (&avail, tokio_postgres::types::Type::TIMESTAMPTZ),
+                            (&err_msg, tokio_postgres::types::Type::TEXT),
+                            (&ev.id, tokio_postgres::types::Type::INT8),
+                            (&ev.claim_version, tokio_postgres::types::Type::INT4),
+                        ],
+                    )
+                    .await?;
+                if affected > 0 {
+                    self.metrics.increment(
+                        "outbox_retried_total",
+                        1.0,
+                        Some(&[("topic", ev.topic.as_str())]),
+                    );
+                }
+            } else if retries.len() > 1 {
+                let ids: Vec<i64> = retries.iter().map(|(e, _, _, _)| e.id).collect();
+                let vers: Vec<i32> = retries.iter().map(|(e, _, _, _)| e.claim_version).collect();
+                let attempts: Vec<i32> = retries.iter().map(|(_, a, _, _)| *a).collect();
+                let avails: Vec<DateTime<Utc>> = retries.iter().map(|(_, _, av, _)| *av).collect();
+                let errors: Vec<&str> = retries.iter().map(|(_, _, _, msg)| *msg).collect();
+                let updated = db_tx
+                    .query_typed(
+                        "UPDATE argus_outbox_events AS e SET status = 'PENDING', lease_until = NULL, attempts = v.attempts, available_at = v.avail_at, last_error = v.last_error FROM UNNEST($1::bigint[], $2::int4[], $3::int4[], $4::timestamptz[], $5::text[]) AS v(id, ver, attempts, avail_at, last_error) WHERE e.id = v.id AND e.status = 'PROCESSING' AND e.claim_version = v.ver RETURNING e.topic",
+                        &[
+                            (&ids as &(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type::INT8_ARRAY),
+                            (&vers, tokio_postgres::types::Type::INT4_ARRAY),
+                            (&attempts, tokio_postgres::types::Type::INT4_ARRAY),
+                            (&avails, tokio_postgres::types::Type::TIMESTAMPTZ_ARRAY),
+                            (&errors, tokio_postgres::types::Type::TEXT_ARRAY),
+                        ],
+                    )
+                    .await?;
+                for row in updated {
+                    let topic: String = row.get(0);
+                    self.metrics.increment(
+                        "outbox_retried_total",
+                        1.0,
+                        Some(&[("topic", topic.as_str())]),
+                    );
                 }
             }
             Ok(())
@@ -484,10 +558,52 @@ impl OutboxRelay {
         Ok(count)
     }
 
+    /// Deletes up to `batch_size` `SENT` outbox rows older than `older_than_seconds`.
+    pub async fn cleanup_sent(
+        &self,
+        older_than_seconds: f64,
+        batch_size: i64,
+    ) -> ArgusResult<u64> {
+        if !older_than_seconds.is_finite() || older_than_seconds < 0.0 {
+            return Err(
+                ArgusError::configuration("older_than_seconds must be a finite number >= 0")
+                    .with_detail("older_than_seconds", json!(older_than_seconds)),
+            );
+        }
+        if batch_size < 1 {
+            return Err(ArgusError::configuration("batch_size must be >= 1")
+                .with_detail("batch_size", json!(batch_size)));
+        }
+        let cutoff_ns = (older_than_seconds * 1_000_000_000.0).round() as i64;
+        let cutoff = self.clock.utc_now() - ChronoDuration::nanoseconds(cutoff_ns);
+        let mut session = DbSession::acquire(&self.engine).await?;
+        let db_tx = session.begin(SessionOptions::default(), true).await?;
+        let res = db_tx
+            .execute_counting_typed(
+                "DELETE FROM argus_outbox_events WHERE id IN (SELECT id FROM argus_outbox_events WHERE status = 'SENT' AND sent_at <= $1 LIMIT $2)",
+                &[
+                    (&cutoff as &(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type::TIMESTAMPTZ),
+                    (&batch_size, tokio_postgres::types::Type::INT8),
+                ],
+            )
+            .await;
+        match res {
+            Ok(cnt) => {
+                db_tx.commit().await?;
+                Ok(cnt)
+            }
+            Err(err) => {
+                let _ = db_tx.rollback().await;
+                Err(err)
+            }
+        }
+    }
+
     async fn run_poll_loop(
         worker: Arc<Self>,
         token: CancellationToken,
     ) {
+        let mut current_interval = worker.poll_interval_seconds;
         while !token.is_cancelled() {
             let count = match worker.process_once().await {
                 Ok(n) => {
@@ -508,14 +624,20 @@ impl OutboxRelay {
                     0
                 }
             };
-            if count as i64 >= worker.batch_size {
-                tokio::task::yield_now().await;
-                continue;
+            if count > 0 {
+                current_interval = worker.poll_interval_seconds;
+                if count as i64 >= worker.batch_size {
+                    tokio::task::yield_now().await;
+                    continue;
+                }
             }
             tokio::select! {
                 biased;
                 () = token.cancelled() => break,
-                () = tokio::time::sleep(Duration::from_secs_f64(worker.poll_interval_seconds)) => {}
+                () = tokio::time::sleep(Duration::from_secs_f64(current_interval)) => {}
+            }
+            if count == 0 {
+                current_interval = (current_interval * 2.0).min(worker.max_poll_interval_seconds);
             }
         }
     }
@@ -575,6 +697,7 @@ impl Lifecycle for OutboxRelay {
             name: self.name.clone(),
             batch_size: self.batch_size,
             poll_interval_seconds: self.poll_interval_seconds,
+            max_poll_interval_seconds: self.max_poll_interval_seconds,
             lease_seconds: self.lease_seconds,
             handler_concurrency: self.handler_concurrency,
             backoff: self.backoff.clone(),

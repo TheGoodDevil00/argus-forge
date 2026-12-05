@@ -21,6 +21,7 @@ from sqlalchemy import (
     Table,
     Text,
     and_,
+    delete,
     or_,
     select,
     text,
@@ -171,6 +172,7 @@ class OutboxRelay:
         name: str = "outbox_relay",
         batch_size: int = 50,
         poll_interval_seconds: float = 0.5,
+        max_poll_interval_seconds: float | None = None,
         lease_seconds: float = 30.0,
         handler_concurrency: int = 10,
         backoff: BackoffStrategy | None = None,
@@ -181,6 +183,13 @@ class OutboxRelay:
             raise ConfigurationError("batch_size must be >= 1")
         if not math.isfinite(poll_interval_seconds) or poll_interval_seconds <= 0:
             raise ConfigurationError("poll_interval_seconds must be > 0")
+        effective_max_poll = (
+            poll_interval_seconds if max_poll_interval_seconds is None else max_poll_interval_seconds
+        )
+        if not math.isfinite(effective_max_poll) or effective_max_poll < poll_interval_seconds:
+            raise ConfigurationError(
+                "max_poll_interval_seconds must be finite and >= poll_interval_seconds"
+            )
         if not math.isfinite(lease_seconds) or lease_seconds <= 0:
             raise ConfigurationError("lease_seconds must be > 0")
         if handler_concurrency < 1:
@@ -190,6 +199,7 @@ class OutboxRelay:
         self._name = name
         self._batch_size = batch_size
         self._poll_interval = poll_interval_seconds
+        self._max_poll_interval = effective_max_poll
         self._lease_seconds = lease_seconds
         self._handler_concurrency = handler_concurrency
         self._backoff = ExponentialBackoff(base_seconds=1.0, max_seconds=300.0) if backoff is None else backoff
@@ -410,6 +420,38 @@ class OutboxRelay:
                     if (res.rowcount or 0) > 0:  # type: ignore[attr-defined]
                         self._metrics.increment("outbox_retried_total", tags={"topic": event.topic})
 
+    async def cleanup_sent(
+        self,
+        *,
+        older_than_seconds: float = 86_400.0,
+        batch_size: int = 1000,
+    ) -> int:
+        """Delete up to batch_size SENT outbox events older than older_than_seconds."""
+        if not math.isfinite(older_than_seconds) or older_than_seconds < 0:
+            raise ConfigurationError(
+                "older_than_seconds must be a finite number >= 0",
+                details={"older_than_seconds": older_than_seconds},
+            )
+        if batch_size < 1:
+            raise ConfigurationError("batch_size must be >= 1", details={"batch_size": batch_size})
+
+        cutoff = self._clock.utc_now() - timedelta(seconds=older_than_seconds)
+        stale_ids = (
+            select(outbox_events_table.c.id)
+            .where(
+                and_(
+                    outbox_events_table.c.status == str(OutboxStatus.SENT),
+                    outbox_events_table.c.sent_at <= cutoff,
+                )
+            )
+            .limit(batch_size)
+        )
+        async with session_scope(self._session_factory) as session:
+            res = await session.execute(
+                delete(outbox_events_table).where(outbox_events_table.c.id.in_(stale_ids))
+            )
+            return int(res.rowcount or 0)  # type: ignore[attr-defined]
+
     async def process_once(self) -> int:
         claimed = await self._claim_batch()
         if not claimed:
@@ -418,11 +460,16 @@ class OutboxRelay:
         pending: set[asyncio.Task[tuple[OutboxEvent, str | None]]] = {
             asyncio.create_task(self._dispatch_one(event, sem)) for event in claimed
         }
+        ready: list[tuple[OutboxEvent, str | None]] = []
         try:
             while pending:
-                # Finalize ready outcomes immediately so slow handlers never stall lease completion for fast ones.
+                # Batch completed outcomes in chunks of 10 (or on drain) to cut DB finalization round-trips.
                 done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                await self._finalize_batch([task.result() for task in done])
+                ready.extend(task.result() for task in done)
+                if len(ready) >= 10 or not pending:
+                    batch = ready
+                    ready = []
+                    await self._finalize_batch(batch)
         except BaseException:
             for task in pending:
                 task.cancel()
@@ -432,6 +479,7 @@ class OutboxRelay:
         return len(claimed)
 
     async def _run_loop(self) -> None:
+        current_interval = self._poll_interval
         while not self._stop_event.is_set():
             try:
                 count = await self.process_once()
@@ -441,15 +489,19 @@ class OutboxRelay:
                 _logger.exception("Outbox relay poll cycle failed")
                 count = 0
 
-            # Drain immediately when a full batch was processed; otherwise sleep until poll_interval or stop().
-            if count >= self._batch_size:
-                await asyncio.sleep(0)
-                continue
+            if count > 0:
+                current_interval = self._poll_interval
+                # Drain immediately when a full batch was processed; otherwise sleep base poll_interval.
+                if count >= self._batch_size:
+                    await asyncio.sleep(0)
+                    continue
             try:
-                async with asyncio.timeout(self._poll_interval):
+                async with asyncio.timeout(current_interval):
                     await self._stop_event.wait()
             except TimeoutError:
                 pass
+            if count == 0:
+                current_interval = min(self._max_poll_interval, current_interval * 2.0)
 
     async def start(self) -> None:
         if self._task is not None and not self._task.done():
