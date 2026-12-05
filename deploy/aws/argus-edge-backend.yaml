@@ -141,7 +141,7 @@ Resources:
     Type: AWS::EC2::SecurityGroup
     Metadata:
       com.aws.cloudformation.Context:
-        why: Expose only HTTPS (443) and ACME HTTP-01 (80) on Caddy; keep internal app/DB/SMTP/SSH ports closed
+        why: Expose only HTTPS (TCP/UDP 443 for HTTP/2+HTTP/3) and ACME HTTP-01 (TCP 80) on Caddy; keep internal app/DB/SMTP/SSH ports closed
         must:
           - Never expose ports 22, 5432, 6432, 1025, 9000, 9001, or 9002 externally
     Properties:
@@ -152,7 +152,12 @@ Resources:
           FromPort: 443
           ToPort: 443
           CidrIp: 0.0.0.0/0
-          Description: Public HTTPS API ingress terminated by Caddy for direct browser calls from Cloudflare Edge UI
+          Description: Public HTTPS (TCP/HTTP2) ingress terminated by Caddy for direct browser calls from Cloudflare Edge UI
+        - IpProtocol: udp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: Public HTTP/3 QUIC (UDP 443) ingress matching Caddy Alt-Svc h3 advertisement without blackhole fallback stalls
         - IpProtocol: tcp
           FromPort: 80
           ToPort: 80
