@@ -965,3 +965,15 @@ async fn mail_attachment_storage_uri_offload() {
         b"%PDF-rust"
     );
 }
+
+#[test]
+fn rust_streaming_cursor_sql_builder() {
+    let (decl, fetch, close) =
+        argus_forge::data::streaming::build_cursor_sql("argus_cur_1234", "SELECT id FROM items", 250);
+    assert_eq!(
+        decl,
+        "DECLARE argus_cur_1234 NO SCROLL CURSOR FOR SELECT id FROM items"
+    );
+    assert_eq!(fetch, "FETCH 250 FROM argus_cur_1234");
+    assert_eq!(close, "CLOSE argus_cur_1234");
+}
