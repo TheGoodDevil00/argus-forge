@@ -140,17 +140,16 @@ if ($UpdateCors -ne "") {
         "set -euo pipefail",
         "cat <<'EOF' > /opt/argus/Caddyfile",
         "$hostDomain {",
+        "  header Access-Control-Allow-Origin `"$UpdateCors`"",
+        "  header Access-Control-Expose-Headers `"x-request-id, server-timing, cache-control, content-encoding`"",
+        "  header Timing-Allow-Origin `"*`"",
         "  @preflight method OPTIONS",
         "  handle @preflight {",
-        "    header Access-Control-Allow-Origin `"$UpdateCors`"",
         "    header Access-Control-Allow-Methods `"GET, POST, OPTIONS`"",
         "    header Access-Control-Allow-Headers `"Idempotency-Key, X-Request-Id, Content-Type, Accept`"",
         "    header Access-Control-Max-Age `"86400`"",
         "    respond `"`" 204",
         "  }",
-        "  header Access-Control-Allow-Origin `"$UpdateCors`"",
-        "  header Access-Control-Expose-Headers `"x-request-id, server-timing, cache-control, content-encoding`"",
-        "  header Timing-Allow-Origin `"*`"",
         "  handle_path /go/* {",
         "    reverse_proxy 127.0.0.1:9001",
         "  }",
@@ -247,7 +246,7 @@ $apiOrigin = "https://$hostDomain"
 
 Write-Host "Stack ready: Instance=$instanceId PublicIP=$pubIp PrivateIP=$privIp Bucket=$bucket" -ForegroundColor Green
 
-Write-Host "[2/5] Packaging source tarball and uploading to s3://$bucket/argus-src.tar.gz..." -ForegroundColor Cyan
+Write-Host "[2/5] Packaging source (and prebuilt Docker images if available locally) -> s3://$bucket/..." -ForegroundColor Cyan
 $tmpTar = Join-Path $env:TEMP "argus-src-$StackName.tar.gz"
 if (Test-Path $tmpTar) { Remove-Item $tmpTar -Force }
 Push-Location $repoRoot
@@ -269,6 +268,27 @@ try {
 aws s3 cp $tmpTar "s3://$bucket/argus-src.tar.gz" --region $Region --profile $Profile
 if ($LASTEXITCODE -ne 0) { throw "S3 upload failed" }
 Remove-Item $tmpTar -Force -ErrorAction SilentlyContinue
+
+$hasPrebuiltImages = $false
+$imgCheck = Invoke-NativeQuiet {
+    docker image inspect argus-python-http-bench:latest argus-go-bench:latest argus-rust-bench:latest --format "{{.Architecture}}"
+}
+if ($LASTEXITCODE -eq 0 -and $imgCheck) {
+    $tmpImgTar = Join-Path $env:TEMP "argus-images-$StackName.tar"
+    $tmpImgGz = "$tmpImgTar.gz"
+    Remove-Item $tmpImgTar, $tmpImgGz -Force -ErrorAction SilentlyContinue
+    Write-Host "Saving prebuilt local Docker images (python, go, rust)..." -ForegroundColor Cyan
+    docker save -o $tmpImgTar argus-python-http-bench:latest argus-go-bench:latest argus-rust-bench:latest
+    if ($LASTEXITCODE -eq 0) {
+        # Compress with python gzip so no external gzip.exe is required on Windows.
+        python -c "import gzip, shutil; f_in=open(r'$tmpImgTar','rb'); f_out=gzip.open(r'$tmpImgGz','wb',compresslevel=6); shutil.copyfileobj(f_in,f_out); f_in.close(); f_out.close()"
+        if ($LASTEXITCODE -eq 0 -and (Test-Path $tmpImgGz)) {
+            aws s3 cp $tmpImgGz "s3://$bucket/argus-images.tar.gz" --region $Region --profile $Profile
+            if ($LASTEXITCODE -eq 0) { $hasPrebuiltImages = $true }
+        }
+    }
+    Remove-Item $tmpImgTar, $tmpImgGz -Force -ErrorAction SilentlyContinue
+}
 
 Write-Host "[3/5] Waiting for SSM agent on $instanceId..." -ForegroundColor Cyan
 $ssmReady = $false
@@ -341,9 +361,15 @@ docker run -d --name argus-mailpit --network argus-net --restart unless-stopped 
   axllent/mailpit:latest
 
 cd /opt/argus/src
-docker build -f benchmarks/Dockerfile.python-bench -t argus-python-http-bench:latest .
-docker build -f go-implementation/benchmarks/Dockerfile.bench -t argus-go-bench:latest go-implementation
-docker build -f rust-implementation/Dockerfile.bench -t argus-rust-bench:latest rust-implementation
+if aws s3 ls s3://$bucket/argus-images.tar.gz >/dev/null 2>&1; then
+  aws s3 cp s3://$bucket/argus-images.tar.gz /tmp/argus-images.tar.gz
+  docker load -i /tmp/argus-images.tar.gz
+  rm -f /tmp/argus-images.tar.gz
+else
+  docker build -f benchmarks/Dockerfile.python-bench -t argus-python-http-bench:latest .
+  docker build -f go-implementation/benchmarks/Dockerfile.bench -t argus-go-bench:latest go-implementation
+  docker build -f rust-implementation/Dockerfile.bench -t argus-rust-bench:latest .
+fi
 
 docker run -d --name argus-python --network argus-net --restart unless-stopped \
   -p 127.0.0.1:9000:9000 \
@@ -407,17 +433,16 @@ done
 
 cat <<'EOF' > /opt/argus/Caddyfile
 $hostDomain {
+  header Access-Control-Allow-Origin "$AllowedWebOrigin"
+  header Access-Control-Expose-Headers "x-request-id, server-timing, cache-control, content-encoding"
+  header Timing-Allow-Origin "*"
   @preflight method OPTIONS
   handle @preflight {
-    header Access-Control-Allow-Origin "$AllowedWebOrigin"
     header Access-Control-Allow-Methods "GET, POST, OPTIONS"
     header Access-Control-Allow-Headers "Idempotency-Key, X-Request-Id, Content-Type, Accept"
     header Access-Control-Max-Age "86400"
     respond "" 204
   }
-  header Access-Control-Allow-Origin "$AllowedWebOrigin"
-  header Access-Control-Expose-Headers "x-request-id, server-timing, cache-control, content-encoding"
-  header Timing-Allow-Origin "*"
   handle_path /go/* {
     reverse_proxy 127.0.0.1:9001
   }
