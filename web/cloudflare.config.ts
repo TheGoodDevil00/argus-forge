@@ -1,6 +1,4 @@
-import { defineConfig } from "cf/config";
-
-export default defineConfig({
+export default {
   worker: {
     name: "argus-forge-edge-console",
     compatibilityDate: "2026-12-01",
@@ -10,4 +8,4 @@ export default defineConfig({
       notFoundHandling: "single-page-application",
     },
   },
-});
+};
