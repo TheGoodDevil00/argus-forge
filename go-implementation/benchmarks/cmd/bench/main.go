@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -91,6 +93,19 @@ func newBenchDB(ctx context.Context, dsn string, pgbouncer bool, poolSize, maxOv
 	}
 	if maxOverflow >= 0 {
 		settings.MaxOverflow = maxOverflow
+	}
+	if raw := strings.TrimSpace(os.Getenv("ARGUS_DB_STATEMENT_TIMEOUT_MS")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
+			settings.StatementTimeoutMS = v
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("ARGUS_DB_LOCK_TIMEOUT_MS")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
+			settings.LockTimeoutMS = v
+		}
+	}
+	if envBool("ARGUS_DB_PGBOUNCER_PREPARED_STATEMENTS", false) {
+		settings.PgBouncerPreparedStatements = true
 	}
 	engine, err := db.NewDatabaseEngine(settings, "bench-pg", nil, nil, nil)
 	if err != nil {
@@ -438,6 +453,18 @@ func envFloat(name string, def float64) float64 {
 	return def
 }
 
+func envBool(name string, def bool) bool {
+	if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
+		switch strings.ToLower(raw) {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
+		}
+	}
+	return def
+}
+
 func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHost string, smtpPort int) {
 	ctx := context.Background()
 	poolSize := envInt("ARGUS_POOL_SIZE", 24)
@@ -446,6 +473,7 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 	ratePerSec := envFloat("ARGUS_RATE_PER_SEC", 10_000.0)
 	rateCap := envFloat("ARGUS_RATE_CAP", 2_000.0)
 	relayConc := envInt("ARGUS_RELAY_CONCURRENCY", 10)
+	enableRelay := envBool("ARGUS_ENABLE_OUTBOX_RELAY", true)
 
 	engine := newBenchDB(ctx, dsn, pgbouncer, poolSize, maxOverflow)
 	defer func() { _ = engine.Stop(context.Background()) }()
@@ -489,37 +517,52 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 	sender, _ := mail.NewMailSender(transport, mail.MailSenderConfig{})
 	mailQueue := mail.NewMailDeliveryQueue(writer, sender, "")
 	relay, err := db.NewOutboxRelay(engine, db.OutboxRelayConfig{
-		BatchSize:           50,
-		PollIntervalSeconds: 0.05,
-		HandlerConcurrency:  relayConc,
+		BatchSize:              50,
+		PollIntervalSeconds:    0.05,
+		MaxPollIntervalSeconds: 1.0,
+		HandlerConcurrency:     relayConc,
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
 	_ = mailQueue.RegisterWithRelay(relay)
-	if err := relay.Start(ctx); err != nil {
-		log.Fatal(err)
+	if enableRelay {
+		if err := relay.Start(ctx); err != nil {
+			log.Fatal(err)
+		}
+		defer func() { _ = relay.Stop(context.Background()) }()
 	}
-	defer func() { _ = relay.Stop(context.Background()) }()
 
 	fromAddr, _ := mail.NewEmailAddress("noreply@argus-forge.local", nil)
 	toAddr, _ := mail.NewEmailAddress("bench@example.com", nil)
 
-	writeJSON := func(w http.ResponseWriter, status int, payload any) {
+	writeJSON := func(w http.ResponseWriter, r *http.Request, status int, payload any) {
 		raw, _ := json.Marshal(payload)
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if len(raw) > 1024 && r != nil && strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+			var gzBuf bytes.Buffer
+			gz := gzip.NewWriter(&gzBuf)
+			if _, err := gz.Write(raw); err == nil {
+				if err := gz.Close(); err == nil {
+					raw = gzBuf.Bytes()
+					w.Header().Set("Content-Encoding", "gzip")
+					w.Header().Set("Vary", "Accept-Encoding")
+				}
+			}
+		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 		w.WriteHeader(status)
 		_, _ = w.Write(raw)
 	}
 
-	writeArgusError := func(w http.ResponseWriter, err error) {
+	writeArgusError := func(w http.ResponseWriter, r *http.Request, err error) {
 		var ae *core.ArgusError
 		if errors.As(err, &ae) {
-			writeJSON(w, core.HTTPStatusForError(err), ae.ToMap())
+			writeJSON(w, r, core.HTTPStatusForError(err), ae.ToMap())
 			return
 		}
-		writeJSON(w, core.HTTPStatusForError(err), map[string]any{"error": err.Error()})
+		writeJSON(w, r, core.HTTPStatusForError(err), map[string]any{"error": err.Error()})
 	}
 
 	type orderReq struct {
@@ -529,29 +572,35 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"healthy": true})
+		writeJSON(w, r, http.StatusOK, map[string]any{"healthy": true})
 	})
 	mux.HandleFunc("POST /admin/reset", func(w http.ResponseWriter, r *http.Request) {
 		if err := truncateTables(r.Context()); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			writeJSON(w, r, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		writeJSON(w, r, http.StatusOK, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("POST /orders", func(w http.ResponseWriter, r *http.Request) {
 		idemKey := r.Header.Get("Idempotency-Key")
 		if idemKey == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Missing Idempotency-Key header"})
+			writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Missing Idempotency-Key header"})
 			return
 		}
-		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		bodyBytes, err := io.ReadAll(r.Body)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Failed to read body"})
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeJSON(w, r, http.StatusRequestEntityTooLarge, map[string]any{"error": "Payload too large"})
+				return
+			}
+			writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Failed to read body"})
 			return
 		}
 		var req orderReq
 		if err := json.Unmarshal(bodyBytes, &req); err != nil || req.SKU == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid JSON body or missing sku"})
+			writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Invalid JSON body or missing sku"})
 			return
 		}
 
@@ -559,7 +608,7 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 		timeout := 5.0
 		op, opErr := core.CreateOperationContext(corrID, &timeout, nil)
 		if opErr != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": opErr.Error()})
+			writeJSON(w, r, http.StatusInternalServerError, map[string]any{"error": opErr.Error()})
 			return
 		}
 		opCtx, cancel := core.BindStdContext(r.Context(), op, nil)
@@ -567,7 +616,7 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 		w.Header().Set("X-Request-Id", op.CorrelationID)
 
 		if _, rlErr := rateLimiter.Acquire(opCtx, "ingress", 1.0, true, nil); rlErr != nil {
-			writeArgusError(w, rlErr)
+			writeArgusError(w, r, rlErr)
 			return
 		}
 		out, execErr := concurrency.RunLimited(opCtx, limiter, nil, func(lCtx context.Context) (map[string]any, error) {
@@ -602,10 +651,10 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 			)
 		})
 		if execErr != nil {
-			writeArgusError(w, execErr)
+			writeArgusError(w, r, execErr)
 			return
 		}
-		writeJSON(w, http.StatusCreated, out)
+		writeJSON(w, r, http.StatusCreated, out)
 	})
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
@@ -613,6 +662,8 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 		Addr:              addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	go func() {

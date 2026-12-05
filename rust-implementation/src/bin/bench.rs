@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -127,6 +127,19 @@ async fn new_bench_db(
     settings.use_null_pool = Some(null_pool);
     settings.pool_size = pool_size;
     settings.max_overflow = max_overflow;
+    if let Ok(raw) = std::env::var("ARGUS_DB_STATEMENT_TIMEOUT_MS")
+        && let Ok(v) = raw.trim().parse::<u64>()
+    {
+        settings.statement_timeout_ms = v;
+    }
+    if let Ok(raw) = std::env::var("ARGUS_DB_LOCK_TIMEOUT_MS")
+        && let Ok(v) = raw.trim().parse::<u64>()
+    {
+        settings.lock_timeout_ms = v;
+    }
+    if env_bool("ARGUS_DB_PGBOUNCER_PREPARED_STATEMENTS", false) {
+        settings.pgbouncer_prepared_statements = true;
+    }
     let engine =
         Arc::new(DatabaseEngine::new(settings, "bench-pg", None, None, None).expect("db config"));
     engine.start_engine().await.expect("start_engine");
@@ -809,6 +822,17 @@ fn env_f64(name: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
+fn env_bool(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => true,
+            "0" | "false" | "no" | "off" => false,
+            _ => default,
+        },
+        Err(_) => default,
+    }
+}
+
 async fn run_http_e2e_server(cfg: &CliArgs) {
     let pool_size = env_usize("ARGUS_POOL_SIZE", 24);
     let max_overflow = env_usize("ARGUS_MAX_OVERFLOW", 12);
@@ -816,6 +840,7 @@ async fn run_http_e2e_server(cfg: &CliArgs) {
     let rate_per_sec = env_f64("ARGUS_RATE_PER_SEC", 10_000.0);
     let rate_cap = env_f64("ARGUS_RATE_CAP", 2_000.0);
     let relay_conc = env_usize("ARGUS_RELAY_CONCURRENCY", 10);
+    let enable_relay = env_bool("ARGUS_ENABLE_OUTBOX_RELAY", true);
 
     let engine = new_bench_db(&cfg.dsn, cfg.pgbouncer, cfg.null_pool, pool_size, max_overflow).await;
     ensure_canonical_schema(&engine)
@@ -864,6 +889,7 @@ async fn run_http_e2e_server(cfg: &CliArgs) {
             OutboxRelayConfig {
                 batch_size: 50,
                 poll_interval_seconds: 0.05,
+                max_poll_interval_seconds: Some(1.0),
                 handler_concurrency: relay_conc,
                 ..Default::default()
             },
@@ -871,7 +897,9 @@ async fn run_http_e2e_server(cfg: &CliArgs) {
         .expect("relay"),
     );
     mail_queue.register_with_relay(&relay).expect("register");
-    relay.start().await.expect("relay start");
+    if enable_relay {
+        relay.start().await.expect("relay start");
+    }
 
     let state = Arc::new(HttpBenchState {
         engine: engine.clone(),
@@ -886,7 +914,11 @@ async fn run_http_e2e_server(cfg: &CliArgs) {
         .route("/healthz", get(http_healthz))
         .route("/admin/reset", post(http_admin_reset))
         .route("/orders", post(http_create_order))
+        .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn(http_op_ctx_mw))
+        .layer(middleware::from_fn(
+            argus_forge::http_adapter::wire_egress_middleware,
+        ))
         .with_state(state);
 
     let bind_addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port)
@@ -902,7 +934,9 @@ async fn run_http_e2e_server(cfg: &CliArgs) {
         .await
         .expect("axum serve");
 
-    let _ = relay.stop().await;
+    if enable_relay {
+        let _ = relay.stop().await;
+    }
     let _ = transport.stop_transport().await;
     let _ = engine.stop_engine().await;
 }

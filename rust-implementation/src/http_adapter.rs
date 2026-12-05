@@ -1,12 +1,16 @@
+use std::io::Write;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::header::{ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, VARY};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde_json::{Value, json};
 use tokio_postgres::types::Type;
 
@@ -73,16 +77,58 @@ impl OrdersApp {
         self.lifecycle.stop_all().await
     }
 
-    /// Builds the Axum [`Router`] with `OperationContext` middleware and JSON 404 fallback.
+    /// Builds the Axum [`Router`] with `OperationContext` middleware, `1 MiB` body cap, `Cache-Control: no-store`, conditional gzip (`> 1 KiB`), and JSON 404 fallback.
     pub fn router(self) -> Router {
         let shared = Arc::new(self);
         Router::new()
             .route("/healthz", get(handle_healthz))
             .route("/orders", post(handle_create_order))
             .fallback(handle_not_found)
+            .layer(DefaultBodyLimit::max(1024 * 1024))
             .layer(middleware::from_fn(operation_context_middleware))
+            .layer(middleware::from_fn(wire_egress_middleware))
             .with_state(shared)
     }
+}
+
+pub async fn wire_egress_middleware(req: Request<Body>, next: Next) -> Response {
+    let accepts_gzip = req
+        .headers()
+        .get(ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
+    let mut resp = next.run(req).await;
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+
+    if accepts_gzip && !resp.headers().contains_key(CONTENT_ENCODING) {
+        let (mut parts, body) = resp.into_parts();
+        if let Ok(raw) = axum::body::to_bytes(body, 16 * 1024 * 1024).await {
+            if raw.len() > 1024 {
+                let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+                if encoder.write_all(&raw).is_ok()
+                    && let Ok(compressed) = encoder.finish()
+                {
+                    parts
+                        .headers
+                        .insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                    parts
+                        .headers
+                        .insert(VARY, HeaderValue::from_static("Accept-Encoding"));
+                    if let Ok(len_hv) = HeaderValue::from_str(&compressed.len().to_string()) {
+                        parts.headers.insert(CONTENT_LENGTH, len_hv);
+                    }
+                    return Response::from_parts(parts, Body::from(compressed));
+                }
+            }
+            if let Ok(len_hv) = HeaderValue::from_str(&raw.len().to_string()) {
+                parts.headers.insert(CONTENT_LENGTH, len_hv);
+            }
+            return Response::from_parts(parts, Body::from(raw));
+        }
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    resp
 }
 
 async fn operation_context_middleware(req: Request<Body>, next: Next) -> Response {

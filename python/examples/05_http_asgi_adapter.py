@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import os
 from collections.abc import Awaitable, Callable, Mapping
@@ -33,6 +34,13 @@ _orders = Table(
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("sku", String(64), nullable=False),
 )
+
+
+_MAX_BODY_BYTES = 1_048_576
+
+
+class _PayloadTooLargeError(Exception):
+    pass
 
 
 def error_to_http_status(exc: ArgusError) -> int:
@@ -79,28 +87,49 @@ class OrdersApp:
 
         headers = {k.lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         corr_id = headers.get(b"x-request-id")
+        accept_encoding = headers.get(b"accept-encoding", "")
         ctx = OperationContext.create(correlation_id=corr_id, timeout_seconds=5.0)
-        body = await self._read_body(receive)
+        try:
+            body = await self._read_body(receive)
+        except _PayloadTooLargeError:
+            await self._send_json(
+                send, 413, {"error": "Payload too large"}, accept_encoding=accept_encoding
+            )
+            return
 
         with use_context(ctx):
             if scope.get("path") == "/healthz":
                 reports = await self._lifecycle.health_check_all()
                 healthy = all(str(r.status) != "UNHEALTHY" for r in reports.values())
-                await self._send_json(send, 200 if healthy else 503, {"healthy": healthy})
+                await self._send_json(
+                    send,
+                    200 if healthy else 503,
+                    {"healthy": healthy},
+                    accept_encoding=accept_encoding,
+                )
                 return
 
             if scope.get("method") == "POST" and scope.get("path") == "/orders":
                 idem_key = headers.get(b"idempotency-key")
                 if not idem_key:
-                    await self._send_json(send, 400, {"error": "Missing Idempotency-Key header"})
+                    await self._send_json(
+                        send,
+                        400,
+                        {"error": "Missing Idempotency-Key header"},
+                        accept_encoding=accept_encoding,
+                    )
                     return
                 try:
                     payload = json.loads(body)
                 except Exception:
-                    await self._send_json(send, 400, {"error": "Invalid JSON body"})
+                    await self._send_json(
+                        send, 400, {"error": "Invalid JSON body"}, accept_encoding=accept_encoding
+                    )
                     return
                 if not isinstance(payload, dict) or not isinstance(payload.get("sku"), str) or not payload["sku"]:
-                    await self._send_json(send, 400, {"error": "Missing or invalid sku"})
+                    await self._send_json(
+                        send, 400, {"error": "Missing or invalid sku"}, accept_encoding=accept_encoding
+                    )
                     return
                 sku = payload["sku"]
                 try:
@@ -117,19 +146,29 @@ class OrdersApp:
                         request_payload=payload,
                         fn=_create_order,
                     )
-                    await self._send_json(send, 201, result)
+                    await self._send_json(send, 201, result, accept_encoding=accept_encoding)
                 except ArgusError as exc:
-                    await self._send_json(send, error_to_http_status(exc), exc.to_dict())
+                    await self._send_json(
+                        send,
+                        error_to_http_status(exc),
+                        exc.to_dict(),
+                        accept_encoding=accept_encoding,
+                    )
                 return
 
-        await self._send_json(send, 404, {"error": "Not found"})
+        await self._send_json(send, 404, {"error": "Not found"}, accept_encoding=accept_encoding)
 
     @staticmethod
     async def _read_body(receive: Callable[[], Awaitable[Mapping[str, Any]]]) -> bytes:
         chunks: list[bytes] = []
+        total = 0
         while True:
             event = await receive()
-            chunks.append(bytes(event.get("body", b"")))
+            chunk = bytes(event.get("body", b""))
+            total += len(chunk)
+            if total > _MAX_BODY_BYTES:
+                raise _PayloadTooLargeError()
+            chunks.append(chunk)
             if not event.get("more_body", False):
                 return b"".join(chunks)
 
@@ -138,16 +177,24 @@ class OrdersApp:
         send: Callable[[Mapping[str, Any]], Awaitable[None]],
         status: int,
         payload: Any,
+        *,
+        accept_encoding: str = "",
     ) -> None:
-        raw = json.dumps(payload).encode("utf-8")
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        resp_headers: list[tuple[bytes, bytes]] = [
+            (b"content-type", b"application/json"),
+            (b"cache-control", b"no-store"),
+        ]
+        if len(raw) > 1024 and "gzip" in accept_encoding.lower():
+            raw = gzip.compress(raw, compresslevel=6)
+            resp_headers.append((b"content-encoding", b"gzip"))
+            resp_headers.append((b"vary", b"Accept-Encoding"))
+        resp_headers.append((b"content-length", str(len(raw)).encode("ascii")))
         await send(
             {
                 "type": "http.response.start",
                 "status": status,
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    (b"content-length", str(len(raw)).encode("ascii")),
-                ],
+                "headers": resp_headers,
             }
         )
         await send({"type": "http.response.body", "body": raw})

@@ -1,15 +1,25 @@
 package httpadapter
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/TheGoodDevil00/argus-forge/go/core"
 	"github.com/TheGoodDevil00/argus-forge/go/db"
 	"github.com/TheGoodDevil00/argus-forge/go/db/migrations"
 	"github.com/jackc/pgx/v5"
+)
+
+const (
+	maxHTTPBodyBytes = 1 << 20
+	gzipMinBytes     = 1024
 )
 
 // OrdersApp mirrors python/examples/05_http_asgi_adapter.py as an idiomatic net/http service adapter.
@@ -75,7 +85,7 @@ func (a *OrdersApp) Handler() http.Handler {
 		timeout := 5.0
 		op, err := core.CreateOperationContext(corrID, &timeout, nil)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			writeJSON(w, r, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
 		ctx, cancel := core.BindStdContext(r.Context(), op, nil)
@@ -98,29 +108,41 @@ func (a *OrdersApp) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if !healthy {
 		status = http.StatusServiceUnavailable
 	}
-	writeJSON(w, status, map[string]any{"healthy": healthy, "components": reports})
+	writeJSON(w, r, status, map[string]any{"healthy": healthy, "components": reports})
 }
 
 func (a *OrdersApp) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 	idemKey := r.Header.Get("Idempotency-Key")
 	if idemKey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Missing Idempotency-Key header"})
+		writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Missing Idempotency-Key header"})
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxHTTPBodyBytes)
+	bodyBytes, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSON(w, r, http.StatusRequestEntityTooLarge, map[string]any{"error": "Payload too large"})
+			return
+		}
+		writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Failed to read body"})
 		return
 	}
 
 	var payload map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid JSON body"})
+	if err := json.Unmarshal(bodyBytes, &payload); err != nil {
+		writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Invalid JSON body"})
 		return
 	}
 	skuRaw, ok := payload["sku"]
 	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Missing sku"})
+		writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Missing sku"})
 		return
 	}
 	sku, ok := skuRaw.(string)
 	if !ok || sku == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid sku"})
+		writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Invalid sku"})
 		return
 	}
 
@@ -151,19 +173,36 @@ func (a *OrdersApp) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var ae *core.ArgusError
 		if errors.As(err, &ae) {
-			writeJSON(w, core.HTTPStatusForError(err), ae.ToMap())
+			writeJSON(w, r, core.HTTPStatusForError(err), ae.ToMap())
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, r, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusCreated, result)
+	writeJSON(w, r, http.StatusCreated, result)
 }
 
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	enc := json.NewEncoder(w)
+func writeJSON(w http.ResponseWriter, r *http.Request, status int, payload any) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(payload)
+	raw := bytes.TrimRight(buf.Bytes(), "\n")
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if len(raw) > gzipMinBytes && r != nil && strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+		var gzBuf bytes.Buffer
+		gz := gzip.NewWriter(&gzBuf)
+		if _, err := gz.Write(raw); err == nil {
+			if err := gz.Close(); err == nil {
+				raw = gzBuf.Bytes()
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Vary", "Accept-Encoding")
+			}
+		}
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
 }

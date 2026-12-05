@@ -680,13 +680,36 @@ async fn mail_mime_templates_suppression_and_sender() {
     assert_eq!(missing_hdr.status(), StatusCode::BAD_REQUEST);
 
     let not_found = app
+        .clone()
         .oneshot(Request::builder().uri("/nope").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        not_found
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
     let body_bytes = not_found.into_body().collect().await.unwrap().to_bytes();
     let nf_json: Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(nf_json["error"], "Not found");
+
+    // 1 MiB body limit returns 413 Payload Too Large
+    let oversized = vec![b'a'; 1024 * 1024 + 16];
+    let too_large = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/orders")
+                .header("idempotency-key", "oversized-1")
+                .body(Body::from(oversized))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let _ = Utc::now();
 }
 

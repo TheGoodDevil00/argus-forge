@@ -29,6 +29,7 @@ services:
       AUTH_TYPE: scram-sha-256
       MAX_CLIENT_CONN: 200
       DEFAULT_POOL_SIZE: 20
+      MAX_PREPARED_STATEMENTS: ${PGBOUNCER_MAX_PREPARED_STATEMENTS:-200}
     ports:
       - "6432:5432"
 
