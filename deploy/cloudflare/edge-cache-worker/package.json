@@ -1,0 +1,10 @@
+{
+  "name": "argus-edge-cache",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "node --check src/index.js && node --check scripts/build.mjs"
+  }
+}

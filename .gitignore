@@ -17,7 +17,7 @@ htmlcov/
 build/
 dist/
 web/dist/
-web/.cloudflare/
+.cloudflare/
 *.egg-info/
 *.egg
 
