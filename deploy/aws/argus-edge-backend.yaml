@@ -1,0 +1,280 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Single-AZ Graviton4 EC2 backend stack for Argus Forge (Python, Go, Rust + PgBouncer + Postgres + Caddy HTTPS) with S3 Gateway Endpoint and CloudWatch Essentials logs
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: Single-AZ Graviton4 EC2 host running containerized Postgres, PgBouncer, Mailpit, Python/Go/Rust backends, and Caddy HTTPS with zero cross-AZ fees, zero NAT gateway, and free S3 Gateway Endpoint
+    must:
+      - Place EC2 instance in a single Availability Zone subnet to keep backend-to-DB traffic at $0.00/GB
+      - Use Graviton arm64 compute (c8g.large default) and IMDSv2 (HttpTokens=required, HttpPutResponseHopLimit=2)
+      - Route S3 artifact/attachment traffic over a free S3 Gateway VPC Endpoint instead of NAT Gateway
+      - Store logs in CloudWatch Logs INFREQUENT_ACCESS (Essentials) log class with 7-day retention
+      - Note for production SES: explicitly select SES A-la-carte ($0.10/1k emails) instead of default Essentials ($0.16/1k)
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: Target VPC ID where security group and S3 Gateway Endpoint are created
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Single-AZ public subnet ID for the backend EC2 instance
+  RouteTableId:
+    Type: String
+    Default: ""
+    Description: Optional VPC route table ID to attach the free S3 Gateway VPC Endpoint
+  InstanceType:
+    Type: String
+    Default: c8g.large
+    AllowedValues:
+      - c8g.large
+      - m8g.large
+      - t4g.medium
+      - t4g.small
+    Description: Graviton arm64 EC2 instance type for hosting the 3 backends and DB stack
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+    Description: SSM parameter path for latest Amazon Linux 2023 ARM64 AMI
+  ArtifactBucketName:
+    Type: String
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    Description: Globally unique S3 bucket name for staging source bundle and deployment logs
+  AllowedWebOrigin:
+    Type: String
+    Default: "*"
+    Description: Allowed CORS origin for the Cloudflare Edge Console frontend
+
+Conditions:
+  IsBurstable: !Or
+    - !Equals [!Ref InstanceType, t4g.medium]
+    - !Equals [!Ref InstanceType, t4g.small]
+  CreateS3Endpoint: !Not [!Equals [!Ref RouteTableId, ""]]
+
+Resources:
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Ephemeral staging bucket for source tarballs without NAT Gateway or private git credentials
+        must:
+          - PublicAccessBlock all true, SSE-AES256, Versioning enabled, and 1-day expiration
+    Properties:
+      BucketName: !Ref ArtifactBucketName
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireEphemeralArtifacts
+            Status: Enabled
+            ExpirationInDays: 1
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+
+  ArtifactBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Enforce TLS in transit on all S3 staging requests
+        must:
+          - Deny non-HTTPS transport via aws:SecureTransport=false
+    Properties:
+      Bucket: !Ref ArtifactBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt ArtifactBucket.Arn
+              - !Sub "${ArtifactBucket.Arn}/*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: CreateS3Endpoint
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Route S3 traffic privately inside AWS at $0/hr and $0/GB without NAT Gateway fees
+        must:
+          - Gateway endpoint attached to the VPC route table
+    Properties:
+      VpcEndpointType: Gateway
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcId: !Ref VpcId
+      RouteTableIds:
+        - !Ref RouteTableId
+
+  BackendLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Store backend logs at 50% lower CloudWatch ingestion cost using the Essentials (INFREQUENT_ACCESS) class
+        must:
+          - Use INFREQUENT_ACCESS log class and 7-day retention
+    Properties:
+      LogGroupName: !Sub "/argus-forge/${AWS::StackName}"
+      LogGroupClass: INFREQUENT_ACCESS
+      RetentionInDays: 7
+
+  BackendSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Expose only HTTPS (443) and ACME HTTP-01 (80) on Caddy; keep internal app/DB/SMTP/SSH ports closed
+        must:
+          - Never expose ports 22, 5432, 6432, 1025, 9000, 9001, or 9002 externally
+    Properties:
+      GroupDescription: Argus Forge backend SG - HTTPS/ACME ingress to Caddy only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: Public HTTPS API ingress terminated by Caddy for direct browser calls from Cloudflare Edge UI
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: ACME HTTP-01 challenge and HTTPS redirect handled by Caddy
+
+  BackendRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Keyless SSM management, scoped S3 artifact access, and scoped CloudWatch log shipping
+        must:
+          - Scope S3 and Logs permissions strictly to stack resources
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: "sts:AssumeRole"
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - PolicyName: ScopedStagingAndLogs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - "s3:GetObject"
+                  - "s3:PutObject"
+                Resource: !Sub "${ArtifactBucket.Arn}/*"
+              - Effect: Allow
+                Action:
+                  - "s3:ListBucket"
+                Resource: !GetAtt ArtifactBucket.Arn
+              - Effect: Allow
+                Action:
+                  - "logs:CreateLogStream"
+                  - "logs:PutLogEvents"
+                  - "logs:DescribeLogStreams"
+                Resource: !GetAtt BackendLogGroup.Arn
+
+  BackendInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref BackendRole
+
+  BackendLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Graviton4 arm64 launch template with IMDSv2 hop limit 2, encrypted gp3 EBS, and Docker runtime
+        must:
+          - HttpTokens=required, HttpPutResponseHopLimit=2, Encrypted=true
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        IamInstanceProfile:
+          Arn: !GetAtt BackendInstanceProfile.Arn
+        CreditSpecification: !If
+          - IsBurstable
+          - CpuCredits: standard
+          - !Ref AWS::NoValue
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+          HttpPutResponseHopLimit: 2
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 20
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            SubnetId: !Ref SubnetId
+            Groups:
+              - !Ref BackendSecurityGroup
+        UserData:
+          Fn::Base64: |
+            #!/bin/bash
+            set -euxo pipefail
+            dnf install -y docker tar gzip jq
+            systemctl enable --now docker
+            usermod -aG docker ec2-user || true
+            mkdir -p /opt/argus/src
+
+  BackendInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: ArtifactBucketPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Single-AZ host running Postgres, PgBouncer, Mailpit, Python/Go/Rust backends, and Caddy TLS proxy
+        must:
+          - Remain in SubnetId single-AZ boundary
+    Properties:
+      InstanceType: !Ref InstanceType
+      LaunchTemplate:
+        LaunchTemplateId: !Ref BackendLaunchTemplate
+        Version: !GetAtt BackendLaunchTemplate.LatestVersionNumber
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-edge-backend"
+        - Key: AllowedWebOrigin
+          Value: !Ref AllowedWebOrigin
+
+Outputs:
+  ArtifactBucketName:
+    Description: S3 staging bucket name
+    Value: !Ref ArtifactBucket
+  BackendInstanceId:
+    Description: EC2 Instance ID
+    Value: !Ref BackendInstance
+  BackendPublicIp:
+    Description: Public IPv4 address of the backend node
+    Value: !GetAtt BackendInstance.PublicIp
+  BackendPrivateIp:
+    Description: Private VPC IP of the backend node
+    Value: !GetAtt BackendInstance.PrivateIp
+  LogGroupName:
+    Description: CloudWatch Logs Essentials log group name
+    Value: !Ref BackendLogGroup
