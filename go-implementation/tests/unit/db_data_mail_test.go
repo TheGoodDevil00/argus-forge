@@ -255,3 +255,48 @@ func TestOutboxRelayConfigValidationAndCleanupSentArgs(t *testing.T) {
 		t.Fatalf("expected ConfigurationError for batchSize=0, got %v", err)
 	}
 }
+
+func TestMailAttachmentStorageURIOffload(t *testing.T) {
+	from, _ := mail.NewEmailAddress("noreply@argus.local", nil)
+	to, _ := mail.NewEmailAddress("user@example.com", nil)
+	body := "See attached"
+	uri := "s3://argus-bucket/doc.pdf"
+	msg := mail.EmailMessageData{
+		Sender:   from,
+		To:       []mail.EmailAddress{to},
+		Subject:  "Doc",
+		TextBody: &body,
+		Attachments: []mail.Attachment{
+			{Filename: "doc.pdf", ContentType: "application/pdf", StorageURI: &uri},
+		},
+	}
+	if err := msg.Validate(); err != nil {
+		t.Fatalf("msg.Validate failed: %v", err)
+	}
+
+	transport := testutil.NewFakeMailTransport()
+	sender, err := mail.NewMailSender(transport, mail.MailSenderConfig{})
+	if err != nil {
+		t.Fatalf("NewMailSender: %v", err)
+	}
+	queue := mail.NewMailDeliveryQueue(nil, sender, "")
+	queue.AttachmentResolver = func(_ context.Context, gotURI string) ([]byte, error) {
+		if gotURI != uri {
+			t.Fatalf("unexpected URI %q", gotURI)
+		}
+		return []byte("%PDF-mock"), nil
+	}
+
+	payload := `{"sender":{"address":"noreply@argus.local"},"to":[{"address":"user@example.com"}],"subject":"Doc","text_body":"See attached","attachments":[{"filename":"doc.pdf","content_type":"application/pdf","inline":false,"storage_uri":"s3://argus-bucket/doc.pdf"}]}`
+	res, err := queue.HandleOutboxEvent(context.Background(), db.OutboxEvent{
+		ID:          1,
+		Topic:       mail.EmailOutboxTopic,
+		PayloadJSON: payload,
+	})
+	if err != nil || !res.Sent || len(transport.SentMessages) != 1 {
+		t.Fatalf("HandleOutboxEvent failed: res=%#v err=%v", res, err)
+	}
+	if string(transport.SentMessages[0].Attachments[0].Content) != "%PDF-mock" {
+		t.Fatalf("expected resolved attachment bytes, got %q", string(transport.SentMessages[0].Attachments[0].Content))
+	}
+}

@@ -33,6 +33,7 @@ class SmtpSettings:
     timeout_seconds: float = 15.0
     max_connections: int = 5
     max_connection_age_seconds: float = 300.0
+    idle_check_seconds: float = 5.0
     ca_file: str | None = None
     client_cert: str | None = None
     client_key: str | None = None
@@ -50,6 +51,8 @@ class SmtpSettings:
             raise ConfigurationError("max_connections must be >= 1")
         if not math.isfinite(self.max_connection_age_seconds) or self.max_connection_age_seconds <= 0:
             raise ConfigurationError("max_connection_age_seconds must be a finite number > 0")
+        if not math.isfinite(self.idle_check_seconds) or self.idle_check_seconds < 0:
+            raise ConfigurationError("idle_check_seconds must be a finite number >= 0")
 
     def build_tls_context(self) -> ssl.SSLContext | None:
         if not (self.use_tls or self.start_tls or self.ca_file or self.client_cert):
@@ -79,6 +82,7 @@ class SmtpSettings:
             timeout_seconds=reader.get_float("TIMEOUT_SECONDS", 15.0, min_value=0.001),
             max_connections=reader.get_int("MAX_CONNECTIONS", 5, min_value=1),
             max_connection_age_seconds=reader.get_float("MAX_CONNECTION_AGE_SECONDS", 300.0, min_value=0.001),
+            idle_check_seconds=reader.get_float("IDLE_CHECK_SECONDS", 5.0, min_value=0.0),
             ca_file=reader.get_str("CA_FILE", "") or None,
             client_cert=reader.get_str("CLIENT_CERT", "") or None,
             client_key=reader.get_str("CLIENT_KEY", "") or None,
@@ -127,6 +131,7 @@ class MailTransport(Protocol):
 class _PooledClient:
     client: aiosmtplib.SMTP
     created_at: float
+    last_used_at: float = 0.0
 
 
 class SmtpTransport:
@@ -170,7 +175,8 @@ class SmtpTransport:
         if self._settings.username is not None:
             pw = self._settings.password.get_secret_value() if self._settings.password is not None else ""
             await client.login(self._settings.username, pw)
-        return _PooledClient(client=client, created_at=self._clock.monotonic())
+        now = self._clock.monotonic()
+        return _PooledClient(client=client, created_at=now, last_used_at=now)
 
     async def _close_quietly(self, client: aiosmtplib.SMTP) -> None:
         try:
@@ -186,11 +192,14 @@ class SmtpTransport:
             if not entry.client.is_connected or age >= self._settings.max_connection_age_seconds:
                 await self._close_quietly(entry.client)
                 continue
-            try:
-                await entry.client.noop()
-                return entry
-            except Exception:
-                await self._close_quietly(entry.client)
+            # Only spend a NOOP round-trip when the pooled connection has been idle beyond idle_check_seconds.
+            if now - entry.last_used_at >= self._settings.idle_check_seconds:
+                try:
+                    await entry.client.noop()
+                except Exception:
+                    await self._close_quietly(entry.client)
+                    continue
+            return entry
         return await self._connect()
 
     def _release(self, entry: _PooledClient, *, healthy: bool) -> None:
@@ -285,6 +294,7 @@ class SmtpTransport:
                     recipients=message.all_recipients,
                     timeout=effective_timeout,
                 )
+                entry.last_used_at = self._clock.monotonic()
                 healthy = True
                 if recipient_errors:
                     failures = [

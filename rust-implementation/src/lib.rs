@@ -40,11 +40,12 @@ pub use db::{
     try_advisory_xact_lock,
 };
 pub use mail::{
-    Attachment, EMAIL_OUTBOX_TOPIC, EmailAddress, EmailMessageData, InMemorySuppressionStore,
-    MailDeliveryQueue, MailSender, MailTransport, PostgresSuppressionStore, RenderedEmail,
-    SendResult, SmtpClassification, SmtpOutcome, SmtpSettings, SmtpTransport, SuppressionEntry,
-    SuppressionReason, SuppressionStore, TemplateRenderer, build_mime_bytes, build_mime_message,
-    classify_smtp_reply, extract_enhanced_code, html_to_plain_text, normalize_email,
+    Attachment, AttachmentResolver, EMAIL_OUTBOX_TOPIC, EmailAddress, EmailMessageData,
+    InMemorySuppressionStore, MailDeliveryQueue, MailSender, MailTransport,
+    PostgresSuppressionStore, RenderedEmail, SendResult, SmtpClassification, SmtpOutcome,
+    SmtpSettings, SmtpTransport, SuppressionEntry, SuppressionReason, SuppressionStore,
+    TemplateRenderer, build_mime_bytes, build_mime_message, classify_smtp_reply,
+    extract_enhanced_code, html_to_plain_text, normalize_email,
 };
 pub use resilience::{
     BackoffStrategy, CircuitBreaker, CircuitState, DecorrelatedJitterBackoff, ExponentialBackoff,

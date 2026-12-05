@@ -50,10 +50,11 @@ class EmailAddress:
 @dataclass(frozen=True, slots=True)
 class Attachment:
     filename: str
-    content: bytes
+    content: bytes = b""
     content_type: str = "application/octet-stream"
     inline: bool = False
     content_id: str | None = None
+    storage_uri: str | None = None
 
     def __post_init__(self) -> None:
         if not self.filename:
@@ -61,6 +62,10 @@ class Attachment:
         _reject_crlf(self.filename, field_name="filename")
         if "/" not in self.content_type:
             raise ConfigurationError("Attachment content_type must be 'maintype/subtype'")
+        if self.storage_uri is not None:
+            _reject_crlf(self.storage_uri, field_name="storage_uri")
+            if not self.storage_uri.strip():
+                raise ConfigurationError("Attachment storage_uri must be non-empty when provided")
 
 
 @dataclass(frozen=True, slots=True)

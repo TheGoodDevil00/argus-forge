@@ -83,6 +83,7 @@ type Attachment struct {
 	ContentType string
 	Inline      bool
 	ContentID   *string
+	StorageURI  *string
 }
 
 // Validate checks Attachment invariants.
@@ -98,6 +99,14 @@ func (a *Attachment) Validate() error {
 	}
 	if !strings.Contains(a.ContentType, "/") {
 		return core.ConfigurationError("Attachment content_type must be 'maintype/subtype'", nil)
+	}
+	if a.StorageURI != nil {
+		if err := rejectCRLF(*a.StorageURI, "storage_uri"); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*a.StorageURI) == "" {
+			return core.ConfigurationError("Attachment storage_uri must be non-empty when provided", nil)
+		}
 	}
 	return nil
 }

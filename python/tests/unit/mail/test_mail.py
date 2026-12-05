@@ -168,3 +168,82 @@ async def test_smtp_transport_handles_recipients_refused_partial_and_value_error
         await transport.send(multi_msg)
     assert exc3.value.retryable is False
     assert exc3.value.classification.outcome == SmtpOutcome.PERMANENT
+
+
+async def test_smtp_idle_noop_skip_and_attachment_storage_uri_offload() -> None:
+    from argus_forge.db.outbox import OutboxEvent, OutboxWriter
+    from argus_forge.mail.delivery import MailDeliveryQueue, _serialize_email
+    from argus_forge.mail.transport import _PooledClient
+    from argus_forge.testing.fakes import FakeClock
+
+    clock = FakeClock(monotonic_start=100.0)
+    transport = SmtpTransport(
+        SmtpSettings(host="localhost", port=1025, start_tls=False, idle_check_seconds=5.0),
+        clock=clock,
+    )
+
+    noop_calls = 0
+
+    class CountingSmtpClient:
+        is_connected = True
+
+        async def noop(self) -> None:
+            nonlocal noop_calls
+            noop_calls += 1
+
+        async def quit(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    pooled = _PooledClient(client=CountingSmtpClient(), created_at=100.0, last_used_at=100.0)  # type: ignore[arg-type]
+    transport._release(pooled, healthy=True)
+
+    # Reused within idle_check_seconds -> zero NOOP round-trips.
+    clock.advance(2.0)
+    checked_out = await transport._checkout()
+    assert noop_calls == 0
+    transport._release(checked_out, healthy=True)
+
+    # Idle >= 5s -> performs NOOP health check.
+    clock.advance(5.0)
+    checked_out2 = await transport._checkout()
+    assert noop_calls == 1
+    transport._release(checked_out2, healthy=False)
+
+    # Attachment storage_uri offload omits content_b64 in outbox JSON and resolves on delivery.
+    msg = EmailMessageData(
+        sender=EmailAddress("noreply@example.com"),
+        to=[EmailAddress("user@example.com")],
+        subject="Invoice",
+        text_body="See attached",
+        attachments=[
+            Attachment(
+                filename="invoice.pdf",
+                content_type="application/pdf",
+                storage_uri="s3://my-bucket/invoices/123.pdf",
+            )
+        ],
+    )
+    serialized = _serialize_email(msg)
+    assert serialized["attachments"][0]["storage_uri"] == "s3://my-bucket/invoices/123.pdf"
+    assert "content_b64" not in serialized["attachments"][0]
+
+    fake_transport = FakeMailTransport()
+    sender = MailSender(fake_transport)
+
+    async def _resolver(uri: str) -> bytes:
+        assert uri == "s3://my-bucket/invoices/123.pdf"
+        return b"%PDF-1.4-mock"
+
+    queue = MailDeliveryQueue(
+        writer=OutboxWriter(),
+        sender=sender,
+        attachment_resolver=_resolver,
+    )
+    res = await queue.handle_outbox_event(
+        OutboxEvent(id=1, topic="mail.send", payload=serialized, correlation_id="c1", attempts=0, max_attempts=3)
+    )
+    assert res.sent is True
+    assert fake_transport.sent_messages[0].attachments[0].content == b"%PDF-1.4-mock"

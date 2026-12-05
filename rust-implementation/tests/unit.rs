@@ -899,3 +899,69 @@ async fn outbox_relay_backoff_and_cleanup_sent_validation() {
         ErrorCode::Configuration
     );
 }
+
+#[tokio::test]
+async fn mail_attachment_storage_uri_offload() {
+    use argus_forge::{AttachmentResolver, MailDeliveryQueue, OutboxEvent, OutboxWriter};
+
+    struct MockResolver;
+    #[async_trait::async_trait]
+    impl AttachmentResolver for MockResolver {
+        async fn resolve(&self, uri: &str) -> argus_forge::ArgusResult<Vec<u8>> {
+            assert_eq!(uri, "s3://argus-bucket/doc.pdf");
+            Ok(b"%PDF-rust".to_vec())
+        }
+    }
+
+    let transport = Arc::new(FakeMailTransport::new());
+    let sender = Arc::new(
+        MailSender::new(transport.clone(), None, None, None, None, None, None, None).unwrap(),
+    );
+    let writer = Arc::new(OutboxWriter::new(None));
+    let queue = MailDeliveryQueue::new(writer, sender, None)
+        .with_attachment_resolver(Arc::new(MockResolver));
+
+    let att = Attachment::from_storage_uri(
+        "doc.pdf",
+        "s3://argus-bucket/doc.pdf",
+        Some("application/pdf"),
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(att.storage_uri.as_deref(), Some("s3://argus-bucket/doc.pdf"));
+
+    let event = OutboxEvent {
+        id: 1,
+        topic: "mail.send".to_owned(),
+        payload: json!({
+            "sender": {"address": "noreply@argus.local", "display_name": null},
+            "to": [{"address": "user@example.com", "display_name": null}],
+            "cc": [],
+            "bcc": [],
+            "reply_to": null,
+            "subject": "Doc",
+            "text_body": "Attached",
+            "html_body": null,
+            "headers": {},
+            "attachments": [{
+                "filename": "doc.pdf",
+                "content_type": "application/pdf",
+                "inline": false,
+                "content_id": null,
+                "storage_uri": "s3://argus-bucket/doc.pdf"
+            }]
+        }),
+        correlation_id: None,
+        attempts: 0,
+        max_attempts: 3,
+        claim_version: 1,
+    };
+
+    let res = queue.handle_outbox_event(&event).await.unwrap();
+    assert!(res.sent);
+    assert_eq!(
+        transport.sent_messages.lock()[0].attachments[0].content,
+        b"%PDF-rust"
+    );
+}

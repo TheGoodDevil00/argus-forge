@@ -2,18 +2,36 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from argus_forge.core.errors import ConfigurationError
 from argus_forge.db.outbox import OutboxEvent, OutboxRelay, OutboxWriter
 
 from .message import Attachment, EmailAddress, EmailMessageData
 from .sender import MailSender, SendResult
 
 EMAIL_OUTBOX_TOPIC = "mail.send"
+AttachmentResolver = Callable[[str], Awaitable[bytes]]
+
+
+def _serialize_attachment(att: Attachment) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "filename": att.filename,
+        "content_type": att.content_type,
+        "inline": att.inline,
+        "content_id": att.content_id,
+    }
+    if att.storage_uri:
+        # Store only the object-storage pointer in Postgres outbox WAL instead of Base64-bloated bytes.
+        data["storage_uri"] = att.storage_uri
+    else:
+        data["content_b64"] = base64.b64encode(att.content).decode("ascii")
+    return data
 
 
 def _serialize_email(message: EmailMessageData) -> dict[str, Any]:
@@ -31,16 +49,7 @@ def _serialize_email(message: EmailMessageData) -> dict[str, Any]:
         "text_body": message.text_body,
         "html_body": message.html_body,
         "headers": dict(message.headers),
-        "attachments": [
-            {
-                "filename": att.filename,
-                "content_b64": base64.b64encode(att.content).decode("ascii"),
-                "content_type": att.content_type,
-                "inline": att.inline,
-                "content_id": att.content_id,
-            }
-            for att in message.attachments
-        ],
+        "attachments": [_serialize_attachment(att) for att in message.attachments],
     }
 
 
@@ -62,10 +71,11 @@ def _deserialize_email(payload: dict[str, Any]) -> EmailMessageData:
         attachments=[
             Attachment(
                 filename=str(att["filename"]),
-                content=base64.b64decode(att["content_b64"]),
+                content=base64.b64decode(att["content_b64"]) if att.get("content_b64") else b"",
                 content_type=str(att["content_type"]),
                 inline=bool(att.get("inline", False)),
                 content_id=att.get("content_id"),
+                storage_uri=att.get("storage_uri"),
             )
             for att in payload.get("attachments", ())
         ],
@@ -77,6 +87,7 @@ class MailDeliveryQueue:
     writer: OutboxWriter
     sender: MailSender
     topic: str = EMAIL_OUTBOX_TOPIC
+    attachment_resolver: AttachmentResolver | None = None
 
     async def enqueue_email(
         self,
@@ -97,6 +108,19 @@ class MailDeliveryQueue:
 
     async def handle_outbox_event(self, event: OutboxEvent) -> SendResult:
         message = _deserialize_email(event.payload)
+        if any(att.storage_uri and not att.content for att in message.attachments):
+            if self.attachment_resolver is None:
+                raise ConfigurationError(
+                    "Outbox email attachment uses storage_uri but no attachment_resolver is configured"
+                )
+            resolved_attachments: list[Attachment] = []
+            for att in message.attachments:
+                if att.storage_uri and not att.content:
+                    raw_bytes = await self.attachment_resolver(att.storage_uri)
+                    resolved_attachments.append(replace(att, content=raw_bytes))
+                else:
+                    resolved_attachments.append(att)
+            message = replace(message, attachments=resolved_attachments)
         return await self.sender.send(message)
 
     def register_with_relay(self, relay: OutboxRelay) -> None:
@@ -107,6 +131,7 @@ class MailDeliveryQueue:
 
 
 __all__ = [
+    "AttachmentResolver",
     "EMAIL_OUTBOX_TOPIC",
     "MailDeliveryQueue",
 ]

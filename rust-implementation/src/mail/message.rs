@@ -74,6 +74,7 @@ pub struct Attachment {
     pub content_type: String,
     pub inline: bool,
     pub content_id: Option<String>,
+    pub storage_uri: Option<String>,
 }
 
 impl Attachment {
@@ -105,7 +106,27 @@ impl Attachment {
             content_type: ct,
             inline,
             content_id,
+            storage_uri: None,
         })
+    }
+
+    pub fn from_storage_uri(
+        filename: impl Into<String>,
+        storage_uri: impl Into<String>,
+        content_type: Option<&str>,
+        inline: bool,
+        content_id: Option<String>,
+    ) -> ArgusResult<Self> {
+        let uri = storage_uri.into();
+        reject_crlf(&uri, "storage_uri")?;
+        if uri.trim().is_empty() {
+            return Err(ArgusError::configuration(
+                "Attachment storage_uri must be non-empty when provided",
+            ));
+        }
+        let mut att = Self::new(filename, Vec::new(), content_type, inline, content_id)?;
+        att.storage_uri = Some(uri);
+        Ok(att)
     }
 }
 

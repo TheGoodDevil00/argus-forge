@@ -7,7 +7,7 @@ pub mod templates;
 pub mod transport;
 
 pub use classify::{SmtpClassification, SmtpOutcome, classify_smtp_reply, extract_enhanced_code};
-pub use delivery::{EMAIL_OUTBOX_TOPIC, MailDeliveryQueue};
+pub use delivery::{AttachmentResolver, EMAIL_OUTBOX_TOPIC, MailDeliveryQueue};
 pub use message::{
     Attachment, EmailAddress, EmailMessageData, build_mime_bytes, build_mime_message,
 };

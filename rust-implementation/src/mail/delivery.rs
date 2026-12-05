@@ -25,10 +25,19 @@ struct WireEmailAddress {
 #[derive(Serialize, Deserialize)]
 struct WireAttachment {
     filename: String,
-    content_b64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_b64: Option<String>,
     content_type: String,
     inline: bool,
     content_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    storage_uri: Option<String>,
+}
+
+/// Async resolver for offloaded email attachments referenced by `storage_uri`.
+#[async_trait]
+pub trait AttachmentResolver: Send + Sync {
+    async fn resolve(&self, uri: &str) -> ArgusResult<Vec<u8>>;
 }
 
 #[derive(Serialize, Deserialize)]
@@ -63,12 +72,20 @@ fn serialize_email(msg: &EmailMessageData) -> ArgusResult<Value> {
         attachments: msg
             .attachments
             .iter()
-            .map(|att| WireAttachment {
-                filename: att.filename.clone(),
-                content_b64: STANDARD.encode(&att.content),
-                content_type: att.content_type.clone(),
-                inline: att.inline,
-                content_id: att.content_id.clone(),
+            .map(|att| {
+                let (content_b64, storage_uri) = if let Some(uri) = &att.storage_uri {
+                    (None, Some(uri.clone()))
+                } else {
+                    (Some(STANDARD.encode(&att.content)), None)
+                };
+                WireAttachment {
+                    filename: att.filename.clone(),
+                    content_b64,
+                    content_type: att.content_type.clone(),
+                    inline: att.inline,
+                    content_id: att.content_id.clone(),
+                    storage_uri,
+                }
             })
             .collect(),
     };
@@ -83,16 +100,29 @@ fn deserialize_email(payload: &Value) -> ArgusResult<EmailMessageData> {
     let from_wire = |w: WireEmailAddress| EmailAddress::new(w.address, w.display_name);
     let mut attachments = Vec::with_capacity(wire.attachments.len());
     for att in wire.attachments {
-        let bytes = STANDARD
-            .decode(att.content_b64.as_bytes())
-            .map_err(|e| ArgusError::configuration(format!("Invalid attachment base64: {e}")))?;
-        attachments.push(Attachment::new(
-            att.filename,
-            bytes,
-            Some(&att.content_type),
-            att.inline,
-            att.content_id,
-        )?);
+        if let Some(uri) = att.storage_uri {
+            attachments.push(Attachment::from_storage_uri(
+                att.filename,
+                uri,
+                Some(&att.content_type),
+                att.inline,
+                att.content_id,
+            )?);
+        } else {
+            let bytes = match att.content_b64 {
+                Some(b64) => STANDARD
+                    .decode(b64.as_bytes())
+                    .map_err(|e| ArgusError::configuration(format!("Invalid attachment base64: {e}")))?,
+                None => Vec::new(),
+            };
+            attachments.push(Attachment::new(
+                att.filename,
+                bytes,
+                Some(&att.content_type),
+                att.inline,
+                att.content_id,
+            )?);
+        }
     }
     EmailMessageData::new(
         from_wire(wire.sender)?,
@@ -122,6 +152,7 @@ pub struct MailDeliveryQueue {
     pub writer: Arc<OutboxWriter>,
     pub sender: Arc<MailSender>,
     pub topic: String,
+    pub attachment_resolver: Option<Arc<dyn AttachmentResolver>>,
 }
 
 impl MailDeliveryQueue {
@@ -131,7 +162,14 @@ impl MailDeliveryQueue {
             writer,
             sender,
             topic: topic.unwrap_or(EMAIL_OUTBOX_TOPIC).to_owned(),
+            attachment_resolver: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_attachment_resolver(mut self, resolver: Arc<dyn AttachmentResolver>) -> Self {
+        self.attachment_resolver = Some(resolver);
+        self
     }
 
     pub async fn enqueue_email(
@@ -148,7 +186,19 @@ impl MailDeliveryQueue {
     }
 
     pub async fn handle_outbox_event(&self, event: &OutboxEvent) -> ArgusResult<SendResult> {
-        let msg = deserialize_email(&event.payload)?;
+        let mut msg = deserialize_email(&event.payload)?;
+        for att in &mut msg.attachments {
+            if let Some(uri) = &att.storage_uri
+                && att.content.is_empty()
+            {
+                let resolver = self.attachment_resolver.as_ref().ok_or_else(|| {
+                    ArgusError::configuration(
+                        "Outbox email attachment uses storage_uri but no attachment_resolver is configured",
+                    )
+                })?;
+                att.content = resolver.resolve(uri).await?;
+            }
+        }
         self.sender.send(&msg, None).await
     }
 

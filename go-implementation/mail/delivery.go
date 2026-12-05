@@ -21,10 +21,11 @@ type serializedAddr struct {
 
 type serializedAttachment struct {
 	Filename    string  `json:"filename"`
-	ContentB64  string  `json:"content_b64"`
+	ContentB64  string  `json:"content_b64,omitempty"`
 	ContentType string  `json:"content_type"`
 	Inline      bool    `json:"inline"`
 	ContentID   *string `json:"content_id"`
+	StorageURI  *string `json:"storage_uri,omitempty"`
 }
 
 type serializedEmail struct {
@@ -54,13 +55,18 @@ func serializeEmail(msg EmailMessageData) serializedEmail {
 	}
 	atts := make([]serializedAttachment, len(msg.Attachments))
 	for i, a := range msg.Attachments {
-		atts[i] = serializedAttachment{
+		sa := serializedAttachment{
 			Filename:    a.Filename,
-			ContentB64:  base64.StdEncoding.EncodeToString(a.Content),
 			ContentType: a.ContentType,
 			Inline:      a.Inline,
 			ContentID:   a.ContentID,
 		}
+		if a.StorageURI != nil && *a.StorageURI != "" {
+			sa.StorageURI = a.StorageURI
+		} else {
+			sa.ContentB64 = base64.StdEncoding.EncodeToString(a.Content)
+		}
+		atts[i] = sa
 	}
 	headers := msg.Headers
 	if headers == nil {
@@ -122,9 +128,13 @@ func deserializeEmail(payloadJSON string) (EmailMessageData, error) {
 	}
 	atts := make([]Attachment, len(raw.Attachments))
 	for i, a := range raw.Attachments {
-		content, err := base64.StdEncoding.DecodeString(a.ContentB64)
-		if err != nil {
-			return EmailMessageData{}, core.ConfigurationError("Invalid base64 attachment content", nil)
+		var content []byte
+		if a.ContentB64 != "" {
+			var decErr error
+			content, decErr = base64.StdEncoding.DecodeString(a.ContentB64)
+			if decErr != nil {
+				return EmailMessageData{}, core.ConfigurationError("Invalid base64 attachment content", nil)
+			}
 		}
 		atts[i] = Attachment{
 			Filename:    a.Filename,
@@ -132,6 +142,7 @@ func deserializeEmail(payloadJSON string) (EmailMessageData, error) {
 			ContentType: a.ContentType,
 			Inline:      a.Inline,
 			ContentID:   a.ContentID,
+			StorageURI:  a.StorageURI,
 		}
 	}
 	return EmailMessageData{
@@ -150,9 +161,10 @@ func deserializeEmail(payloadJSON string) (EmailMessageData, error) {
 
 // MailDeliveryQueue enqueues emails inside caller DB transactions and handles outbox delivery events.
 type MailDeliveryQueue struct {
-	Writer *db.OutboxWriter
-	Sender *MailSender
-	Topic  string
+	Writer             *db.OutboxWriter
+	Sender             *MailSender
+	Topic              string
+	AttachmentResolver func(ctx context.Context, uri string) ([]byte, error)
 }
 
 // NewMailDeliveryQueue creates a MailDeliveryQueue.
@@ -189,6 +201,19 @@ func (q *MailDeliveryQueue) HandleOutboxEvent(ctx context.Context, event db.Outb
 	msg, err := deserializeEmail(event.PayloadJSON)
 	if err != nil {
 		return SendResult{}, err
+	}
+	for i := range msg.Attachments {
+		att := &msg.Attachments[i]
+		if att.StorageURI != nil && *att.StorageURI != "" && len(att.Content) == 0 {
+			if q.AttachmentResolver == nil {
+				return SendResult{}, core.ConfigurationError("Outbox email attachment uses storage_uri but no AttachmentResolver is configured", nil)
+			}
+			resolved, resErr := q.AttachmentResolver(ctx, *att.StorageURI)
+			if resErr != nil {
+				return SendResult{}, resErr
+			}
+			att.Content = resolved
+		}
 	}
 	return q.Sender.Send(ctx, msg)
 }
