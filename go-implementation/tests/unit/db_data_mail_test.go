@@ -178,3 +178,52 @@ func TestGoStrictZeroValueValidationAndPipelineAbort(t *testing.T) {
 		t.Fatalf("PipelineBuilder.Run deadlocked on stage error")
 	}
 }
+
+func TestReadWriteRouterAZLocality(t *testing.T) {
+	dsn := core.NewSecretStr("postgresql://argus:argus@localhost:5432/argus_forge")
+	primary, err := db.NewDatabaseEngine(db.DefaultDatabaseSettings(dsn), "primary", nil, nil, nil)
+	if err != nil {
+		t.Fatalf("NewDatabaseEngine primary: %v", err)
+	}
+	repAEng, _ := db.NewDatabaseEngine(db.DefaultDatabaseSettings(dsn), "rep-a", nil, nil, nil)
+	repBEng, _ := db.NewDatabaseEngine(db.DefaultDatabaseSettings(dsn), "rep-b", nil, nil, nil)
+
+	replicas := []*db.ReplicaEndpoint{
+		{Name: "rep-a", Engine: repAEng, Weight: 1, Healthy: true, AvailabilityZone: "ap-south-1a"},
+		{Name: "rep-b", Engine: repBEng, Weight: 3, Healthy: true, AvailabilityZone: "ap-south-1b"},
+	}
+	router, err := db.NewReadWriteRouter(primary, replicas, nil, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("NewReadWriteRouter: %v", err)
+	}
+	router.SetLocalAvailabilityZone("ap-south-1a")
+
+	for range 5 {
+		name, _ := router.SelectReadEngine("")
+		if name != "rep-a" {
+			t.Fatalf("expected local AZ replica rep-a, got %s", name)
+		}
+	}
+
+	// Mark local replica unhealthy via ProbeReplicas (not started, so ping fails) or lag/health check?
+	// Construct a second router with rep-a unhealthy to test remote failover, and both unhealthy for primary fallback.
+	replicasRemoteOnly := []*db.ReplicaEndpoint{
+		{Name: "rep-a", Engine: repAEng, Weight: 1, Healthy: false, AvailabilityZone: "ap-south-1a"},
+		{Name: "rep-b", Engine: repBEng, Weight: 1, Healthy: true, AvailabilityZone: "ap-south-1b"},
+	}
+	routerRemote, _ := db.NewReadWriteRouter(primary, replicasRemoteOnly, nil, nil, nil, nil, nil)
+	routerRemote.SetLocalAvailabilityZone("ap-south-1a")
+	if name, _ := routerRemote.SelectReadEngine(""); name != "rep-b" {
+		t.Fatalf("expected remote AZ failover rep-b, got %s", name)
+	}
+
+	replicasNone := []*db.ReplicaEndpoint{
+		{Name: "rep-a", Engine: repAEng, Weight: 1, Healthy: false, AvailabilityZone: "ap-south-1a"},
+		{Name: "rep-b", Engine: repBEng, Weight: 1, Healthy: false, AvailabilityZone: "ap-south-1b"},
+	}
+	routerFallback, _ := db.NewReadWriteRouter(primary, replicasNone, nil, nil, nil, nil, nil)
+	routerFallback.SetLocalAvailabilityZone("ap-south-1a")
+	if name, _ := routerFallback.SelectReadEngine(""); name != "primary" {
+		t.Fatalf("expected primary fallback, got %s", name)
+	}
+}

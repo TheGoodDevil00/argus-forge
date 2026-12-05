@@ -768,3 +768,87 @@ async fn rate_limiter_bounded_keys_and_ttl_validation() {
     let err = mem_store.try_acquire("k", "h", 0.0).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Configuration);
 }
+
+#[test]
+fn read_write_router_az_locality() {
+    let mk_eng = |name: &str| {
+        Arc::new(
+            DatabaseEngine::new(
+                DatabaseSettings::new(SecretStr::new(
+                    "postgresql://argus:argus@localhost:5432/argus_forge",
+                )),
+                name,
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        )
+    };
+    let primary = mk_eng("primary");
+    let rep_a = ReplicaEndpoint::new("rep-a", mk_eng("rep-a"), 1)
+        .unwrap()
+        .with_availability_zone("ap-south-1a");
+    let rep_b = ReplicaEndpoint::new("rep-b", mk_eng("rep-b"), 3)
+        .unwrap()
+        .with_availability_zone("ap-south-1b");
+
+    let router = ReadWriteRouter::new(
+        primary.clone(),
+        vec![rep_a, rep_b],
+        2.0,
+        5.0,
+        100,
+        None,
+        None,
+    )
+    .unwrap()
+    .with_local_availability_zone("ap-south-1a");
+
+    for _ in 0..5 {
+        assert_eq!(router.select_read_engine(None).0, "rep-a");
+    }
+
+    // Remote failover when local replica is unhealthy
+    let mut rep_a_down = ReplicaEndpoint::new("rep-a", mk_eng("rep-a"), 1)
+        .unwrap()
+        .with_availability_zone("ap-south-1a");
+    rep_a_down.healthy = false;
+    let rep_b_ok = ReplicaEndpoint::new("rep-b", mk_eng("rep-b"), 1)
+        .unwrap()
+        .with_availability_zone("ap-south-1b");
+    let router_remote = ReadWriteRouter::new(
+        primary.clone(),
+        vec![rep_a_down, rep_b_ok],
+        2.0,
+        5.0,
+        100,
+        None,
+        None,
+    )
+    .unwrap()
+    .with_local_availability_zone("ap-south-1a");
+    assert_eq!(router_remote.select_read_engine(None).0, "rep-b");
+
+    // Primary fallback when all replicas are unhealthy
+    let mut rep_a_bad = ReplicaEndpoint::new("rep-a", mk_eng("rep-a"), 1)
+        .unwrap()
+        .with_availability_zone("ap-south-1a");
+    rep_a_bad.healthy = false;
+    let mut rep_b_bad = ReplicaEndpoint::new("rep-b", mk_eng("rep-b"), 1)
+        .unwrap()
+        .with_availability_zone("ap-south-1b");
+    rep_b_bad.healthy = false;
+    let router_fb = ReadWriteRouter::new(
+        primary,
+        vec![rep_a_bad, rep_b_bad],
+        2.0,
+        5.0,
+        100,
+        None,
+        None,
+    )
+    .unwrap()
+    .with_local_availability_zone("ap-south-1a");
+    assert_eq!(router_fb.select_read_engine(None).0, "primary");
+}

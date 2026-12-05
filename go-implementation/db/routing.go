@@ -4,19 +4,21 @@ import (
 	"container/list"
 	"context"
 	"math"
+	"strings"
 	"sync"
 
 	"github.com/TheGoodDevil00/argus-forge/go/core"
 	"github.com/jackc/pgx/v5"
 )
 
-// ReplicaEndpoint describes a read replica DatabaseEngine with routing weight and lag state.
+// ReplicaEndpoint describes a read replica DatabaseEngine with routing weight, lag state, and optional AZ.
 type ReplicaEndpoint struct {
-	Name       string
-	Engine     *DatabaseEngine
-	Weight     int
-	LagSeconds float64
-	Healthy    bool
+	Name             string
+	Engine           *DatabaseEngine
+	Weight           int
+	LagSeconds       float64
+	Healthy          bool
+	AvailabilityZone string
 }
 
 // Validate checks ReplicaEndpoint invariants.
@@ -43,18 +45,26 @@ type stickyEntry struct {
 
 // ReadWriteRouter routes writes to primary and reads to healthy, low-lag replicas with sticky primary-after-write.
 type ReadWriteRouter struct {
-	primary        *DatabaseEngine
-	replicas       []*ReplicaEndpoint
-	maxLag         float64
-	stickyWindow   float64
-	maxStickyKeys  int
-	clock          core.Clock
-	metrics        core.Metrics
+	primary       *DatabaseEngine
+	replicas      []*ReplicaEndpoint
+	maxLag        float64
+	stickyWindow  float64
+	maxStickyKeys int
+	localAZ       string
+	clock         core.Clock
+	metrics       core.Metrics
 
-	mu           sync.Mutex
-	rrCursor     int
-	stickyOrder  *list.List
-	stickyByKey  map[string]*list.Element
+	mu          sync.Mutex
+	rrCursor    int
+	stickyOrder *list.List
+	stickyByKey map[string]*list.Element
+}
+
+// SetLocalAvailabilityZone configures the preferred local Availability Zone for read replica routing.
+func (r *ReadWriteRouter) SetLocalAvailabilityZone(az string) {
+	r.mu.Lock()
+	r.localAZ = strings.TrimSpace(az)
+	r.mu.Unlock()
 }
 
 // NewReadWriteRouter validates parameters and constructs a ReadWriteRouter.
@@ -222,13 +232,22 @@ func (r *ReadWriteRouter) SelectReadEngine(stickyKey string) (string, *DatabaseE
 		return "primary", r.primary
 	}
 
-	var eligible []*ReplicaEndpoint
+	var localEligible []*ReplicaEndpoint
+	var remoteEligible []*ReplicaEndpoint
 	for _, rep := range r.replicas {
 		if rep.Healthy && rep.LagSeconds <= r.maxLag {
+			target := &remoteEligible
+			if r.localAZ != "" && strings.TrimSpace(rep.AvailabilityZone) == r.localAZ {
+				target = &localEligible
+			}
 			for i := 0; i < rep.Weight; i++ {
-				eligible = append(eligible, rep)
+				*target = append(*target, rep)
 			}
 		}
+	}
+	eligible := localEligible
+	if len(eligible) == 0 {
+		eligible = remoteEligible
 	}
 	if len(eligible) == 0 {
 		r.metrics.Increment("db_route_total", 1, core.Tags{"target": "primary", "reason": "fallback"})

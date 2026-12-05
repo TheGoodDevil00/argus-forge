@@ -12,13 +12,14 @@ use crate::core::metrics::{Metrics, noop_metrics};
 use super::engine::DatabaseEngine;
 use super::session::{DbTx, IsolationLevel, SessionOptions, TxFuture, session_scope};
 
-/// Read-replica endpoint with weight, observed replication lag, and health state.
+/// Read-replica endpoint with weight, observed replication lag, health state, and optional Availability Zone.
 pub struct ReplicaEndpoint {
     pub name: String,
     pub engine: Arc<DatabaseEngine>,
     pub weight: usize,
     pub lag_seconds: f64,
     pub healthy: bool,
+    pub availability_zone: Option<String>,
 }
 
 impl ReplicaEndpoint {
@@ -41,7 +42,19 @@ impl ReplicaEndpoint {
             weight,
             lag_seconds: 0.0,
             healthy: true,
+            availability_zone: None,
         })
+    }
+
+    #[must_use]
+    pub fn with_availability_zone(mut self, az: impl Into<String>) -> Self {
+        let trimmed = az.into().trim().to_owned();
+        self.availability_zone = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+        self
     }
 }
 
@@ -64,6 +77,7 @@ pub struct ReadWriteRouter {
     max_replica_lag_seconds: f64,
     sticky_primary_seconds: f64,
     max_sticky_keys: usize,
+    local_availability_zone: Option<String>,
     clock: Arc<dyn Clock>,
     metrics: Arc<dyn Metrics>,
     state: Mutex<RouterState>,
@@ -97,6 +111,7 @@ impl ReadWriteRouter {
             max_replica_lag_seconds,
             sticky_primary_seconds,
             max_sticky_keys,
+            local_availability_zone: None,
             clock: clock.unwrap_or_else(default_clock),
             metrics: metrics.unwrap_or_else(noop_metrics),
             state: Mutex::new(RouterState {
@@ -107,6 +122,17 @@ impl ReadWriteRouter {
                 seq: 0,
             }),
         })
+    }
+
+    #[must_use]
+    pub fn with_local_availability_zone(mut self, az: impl Into<String>) -> Self {
+        let trimmed = az.into().trim().to_owned();
+        self.local_availability_zone = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+        self
     }
 
     pub fn mark_write(&self, sticky_key: &str) {
@@ -221,14 +247,29 @@ impl ReadWriteRouter {
         }
 
         let mut st = self.state.lock();
-        let mut eligible: Vec<usize> = Vec::new();
+        let mut local_eligible: Vec<usize> = Vec::new();
+        let mut remote_eligible: Vec<usize> = Vec::new();
         for (idx, rep) in st.replicas.iter().enumerate() {
             if rep.healthy && rep.lag_seconds <= self.max_replica_lag_seconds {
+                let is_local = self
+                    .local_availability_zone
+                    .as_ref()
+                    .is_some_and(|local_az| rep.availability_zone.as_ref() == Some(local_az));
+                let target = if is_local {
+                    &mut local_eligible
+                } else {
+                    &mut remote_eligible
+                };
                 for _ in 0..rep.weight {
-                    eligible.push(idx);
+                    target.push(idx);
                 }
             }
         }
+        let eligible = if local_eligible.is_empty() {
+            remote_eligible
+        } else {
+            local_eligible
+        };
         if eligible.is_empty() {
             self.metrics.increment(
                 "db_route_total",

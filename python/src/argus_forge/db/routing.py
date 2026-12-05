@@ -25,6 +25,7 @@ class ReplicaEndpoint:
     weight: int = 1
     lag_seconds: float = 0.0
     healthy: bool = True
+    availability_zone: str | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -33,6 +34,8 @@ class ReplicaEndpoint:
             raise ConfigurationError("Replica weight must be >= 1", details={"weight": self.weight})
         if not math.isfinite(self.lag_seconds) or self.lag_seconds < 0:
             raise ConfigurationError("Replica lag_seconds must be >= 0", details={"lag_seconds": self.lag_seconds})
+        if self.availability_zone is not None:
+            self.availability_zone = self.availability_zone.strip() or None
 
 
 class ReadWriteRouter:
@@ -45,6 +48,7 @@ class ReadWriteRouter:
         sticky_primary_seconds: float = 2.0,
         max_sticky_keys: int = 10_000,
         probe_timeout_seconds: float = 2.0,
+        local_availability_zone: str | None = None,
         clock: Clock = DEFAULT_CLOCK,
         metrics: Metrics = NOOP_METRICS,
     ) -> None:
@@ -63,6 +67,7 @@ class ReadWriteRouter:
         self._sticky_window = sticky_primary_seconds
         self._max_sticky_keys = max_sticky_keys
         self._probe_timeout_seconds = probe_timeout_seconds
+        self._local_az = (local_availability_zone or "").strip() or None
         self._clock = clock
         self._metrics = metrics
         self._rr_cursor = 0
@@ -124,11 +129,16 @@ class ReadWriteRouter:
             self._metrics.increment("db_route_total", tags={"target": "primary", "reason": "sticky"})
             return "primary", self._primary
 
-        eligible: list[ReplicaEndpoint] = []
+        local_eligible: list[ReplicaEndpoint] = []
+        remote_eligible: list[ReplicaEndpoint] = []
         for replica in self._replicas:
             if replica.healthy and replica.lag_seconds <= self._max_lag:
-                eligible.extend([replica] * replica.weight)
+                if self._local_az is not None and replica.availability_zone == self._local_az:
+                    local_eligible.extend([replica] * replica.weight)
+                else:
+                    remote_eligible.extend([replica] * replica.weight)
 
+        eligible = local_eligible if local_eligible else remote_eligible
         if not eligible:
             # Fall back cleanly to primary if all replicas are unhealthy or lagging behind SLA.
             self._metrics.increment("db_route_total", tags={"target": "primary", "reason": "fallback"})

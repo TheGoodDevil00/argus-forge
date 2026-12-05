@@ -295,3 +295,42 @@ async def test_read_write_router_probe_timeout_isolates_hung_replica() -> None:
     assert res["hung"] is False
     assert rep_ok.healthy is True
     assert rep_hung.healthy is False
+
+
+def test_read_write_router_az_locality_preference_and_fallback() -> None:
+    primary = object()
+    rep_local = ReplicaEndpoint(
+        "rep-a",
+        session_factory=object(),  # type: ignore[arg-type]
+        weight=1,
+        lag_seconds=0.1,
+        availability_zone="ap-south-1a",
+    )
+    rep_remote = ReplicaEndpoint(
+        "rep-b",
+        session_factory=object(),  # type: ignore[arg-type]
+        weight=3,
+        lag_seconds=0.1,
+        availability_zone="ap-south-1b",
+    )
+    router = ReadWriteRouter(
+        primary,  # type: ignore[arg-type]
+        replicas=[rep_local, rep_remote],
+        local_availability_zone="ap-south-1a",
+    )
+
+    # All reads pin to the local-AZ replica even when remote replica has higher weight.
+    for _ in range(5):
+        assert router.select_read_factory()[0] == "rep-a"
+
+    # Unhealthy or lagging local replica fails over cleanly to remote-AZ replica.
+    rep_local.healthy = False
+    assert router.select_read_factory()[0] == "rep-b"
+
+    rep_local.healthy = True
+    rep_local.lag_seconds = 9.0
+    assert router.select_read_factory()[0] == "rep-b"
+
+    # All replicas unhealthy -> fallback to primary.
+    rep_remote.healthy = False
+    assert router.select_read_factory()[0] == "primary"
