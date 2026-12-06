@@ -26,9 +26,13 @@ web/dist/
 .env.*
 !.env.example
 
-# IDE & OS files
+# IDE, Android/Gradle & OS files
 .vscode/
 .idea/
+.gradle/
+.kotlin/
+*.iml
+local.properties
 *.swp
 .DS_Store
 Thumbs.db
