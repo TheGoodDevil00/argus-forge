@@ -78,9 +78,9 @@ BACKENDS: list[dict[str, Any]] = [
             "ARGUS_RELAY_POLL_MS": "25",
             "ARGUS_SMTP_MAX_CONNS": "20",
             "ARGUS_BATCH_COALESCE": "1",
-            "ARGUS_BATCH_MAX_SIZE": "32",
-            "ARGUS_BATCH_WINDOW_US": "1500",
-            "ARGUS_BATCH_WORKERS": "12",
+            "ARGUS_BATCH_MAX_SIZE": "48",
+            "ARGUS_BATCH_WINDOW_US": "2000",
+            "ARGUS_BATCH_WORKERS": "8",
             "ARGUS_REPLAY_CACHE": "1",
             "GOMEMLIMIT": "768MiB",
             "GOGC": "200",
@@ -151,9 +151,13 @@ def _reset_backend(port: int) -> None:
     with urllib.request.urlopen(req, timeout=10.0) as resp:
         if resp.status != 200:
             raise RuntimeError(f"Reset failed with status {resp.status}")
+    _run(
+        ["docker", "exec", "argus-postgres", "psql", "-U", "argus", "-d", "argus_forge", "-c", "CHECKPOINT;"],
+        check=False,
+    )
 
 
-def _db_order_count() -> int:
+def _psql_scalar(sql: str) -> int:
     res = _run(
         [
             "docker",
@@ -167,10 +171,116 @@ def _db_order_count() -> int:
             "-t",
             "-A",
             "-c",
-            "SELECT COUNT(*) FROM hetzner_bench_orders;",
+            sql,
         ]
     )
     return int(res.stdout.strip())
+
+
+def _db_order_count() -> int:
+    return _psql_scalar("SELECT COUNT(*) FROM hetzner_bench_orders;")
+
+
+def _capture_pgbouncer_stats() -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for cmd_name, sql in (("pools", "SHOW POOLS;"), ("stats", "SHOW STATS;")):
+        res = _run(
+            [
+                "docker",
+                "exec",
+                "-e",
+                "PGPASSWORD=argus",
+                "argus-postgres",
+                "psql",
+                "-h",
+                "pgbouncer",
+                "-p",
+                "5432",
+                "-U",
+                "argus",
+                "pgbouncer",
+                "-t",
+                "-A",
+                "-c",
+                sql,
+            ],
+            check=False,
+        )
+        if res.returncode == 0:
+            out[cmd_name] = [line for line in res.stdout.strip().splitlines() if line]
+        else:
+            out[cmd_name] = [f"error: {res.stderr.strip()}"]
+    return out
+
+
+def _db_integrity_audit(mode: str, replay_pool_size: int = 100) -> dict[str, Any]:
+    drain_deadline = time.monotonic() + 15.0
+    pending = _psql_scalar(
+        "SELECT COUNT(*) FROM argus_outbox_events WHERE status IN ('PENDING', 'PROCESSING');"
+    )
+    while pending > 0 and time.monotonic() < drain_deadline:
+        time.sleep(0.25)
+        pending = _psql_scalar(
+            "SELECT COUNT(*) FROM argus_outbox_events WHERE status IN ('PENDING', 'PROCESSING');"
+        )
+    if pending != 0:
+        raise RuntimeError(f"Outbox failed to drain within 15s for {mode}: remaining={pending}")
+
+    res = _run(
+        [
+            "docker",
+            "exec",
+            "argus-postgres",
+            "psql",
+            "-U",
+            "argus",
+            "-d",
+            "argus_forge",
+            "-t",
+            "-A",
+            "-F",
+            "|",
+            "-c",
+            (
+                "SELECT "
+                "(SELECT COUNT(*) FROM hetzner_bench_orders), "
+                "(SELECT COUNT(*) FROM argus_idempotency_keys WHERE status = 'COMPLETED'), "
+                "(SELECT COUNT(*) FROM argus_outbox_events WHERE status = 'DEAD_LETTER'), "
+                "(SELECT COUNT(*) FROM argus_outbox_events WHERE status = 'SENT'), "
+                "current_setting('synchronous_commit'), "
+                "current_setting('fsync');"
+            ),
+        ]
+    )
+    parts = res.stdout.strip().split("|")
+    orders_cnt = int(parts[0])
+    idem_cnt = int(parts[1])
+    dead_cnt = int(parts[2])
+    sent_cnt = int(parts[3])
+    sync_commit = parts[4]
+    fsync_val = parts[5]
+
+    if orders_cnt != idem_cnt:
+        raise RuntimeError(
+            f"DB integrity mismatch in {mode}: orders={orders_cnt} != completed_idempotency={idem_cnt}"
+        )
+    if dead_cnt != 0:
+        raise RuntimeError(f"Outbox DEAD_LETTER non-zero in {mode}: {dead_cnt}")
+    if mode == "replay_c64" and orders_cnt != replay_pool_size:
+        raise RuntimeError(
+            f"Idempotency replay violation in replay_c64: expected {replay_pool_size} rows, got {orders_cnt}"
+        )
+
+    return {
+        "orders_count": orders_cnt,
+        "completed_idempotency_count": idem_cnt,
+        "dead_letter_outbox_count": dead_cnt,
+        "sent_outbox_count": sent_cnt,
+        "pending_after_drain": pending,
+        "synchronous_commit": sync_commit,
+        "fsync": fsync_val,
+        "pgbouncer": _capture_pgbouncer_stats(),
+    }
 
 
 def _run_k6_scenario(backend: dict[str, Any], mode: str, extra_env: dict[str, str]) -> dict[str, Any]:
@@ -270,7 +380,8 @@ def _aggregate_runs(run_files: list[Path], metadata: dict[str, Any]) -> dict[str
         if not all(name in r for r in loaded_runs):
             continue
         backend_avg: dict[str, Any] = {}
-        for mode, _ in SCENARIOS:
+        all_modes = list(dict.fromkeys(mode for r in loaded_runs for mode in r[name].keys()))
+        for mode in all_modes:
             samples = [r[name][mode] for r in loaded_runs if mode in r[name]]
             if samples:
                 backend_avg[mode] = _mean_scenario(samples)
@@ -288,8 +399,28 @@ def main() -> None:
     parser.add_argument("--backends", nargs="*", default=["python", "go", "rust"])
     parser.add_argument("--start-run", type=int, default=1)
     parser.add_argument("--total-runs", type=int, default=1)
+    parser.add_argument("--include-burst", action="store_true")
+    parser.add_argument("--burst-rate", type=int, default=2500)
     args = parser.parse_args()
     selected = set(args.backends)
+
+    scenarios = list(SCENARIOS)
+    if args.include_burst:
+        scenarios.extend(
+            [
+                ("steady_c128", {"DURATION": "20s"}),
+                ("burst_2500rps", {"BURST_RATE": str(args.burst_rate)}),
+                (
+                    "mixed_burst_2500rps",
+                    {
+                        "RATE": str(args.burst_rate),
+                        "BURST_RATE": str(args.burst_rate),
+                        "DURATION": "30s",
+                        "REPLAY_POOL_SIZE": "100",
+                    },
+                ),
+            ]
+        )
 
     out_path = K6_DIR / "k6_results.json"
     metadata = _collect_metadata()
@@ -334,18 +465,23 @@ def main() -> None:
             try:
                 _wait_ready(port)
                 backend_res: dict[str, Any] = {}
-                for mode, extra_env in SCENARIOS:
+                for mode, extra_env in scenarios:
                     _reset_backend(port)
                     time.sleep(0.3)
                     print(f"  [Run {run_num}] Running {mode}...", end=" ", flush=True)
                     summary = _run_k6_scenario(backend, mode, extra_env)
-                    db_rows = _db_order_count()
+                    replay_pool = int(extra_env.get("REPLAY_POOL_SIZE", "100"))
+                    integrity = _db_integrity_audit(mode, replay_pool)
+                    db_rows = integrity["orders_count"]
                     summary["db_orders_inserted"] = db_rows
+                    summary["db_integrity"] = integrity
                     backend_res[mode] = summary
                     lat = summary["latency_ms"]
                     print(
                         f"rps={summary['rps']:.1f} p50={lat['p50']:.2f}ms p95={lat['p95']:.2f}ms "
-                        f"p99={lat['p99']:.2f}ms failed={summary['failed_count']} db_rows={db_rows}",
+                        f"p99={lat['p99']:.2f}ms failed={summary['failed_count']} "
+                        f"dropped={summary['dropped_iterations']} db_rows={db_rows} "
+                        f"sent_mail={integrity['sent_outbox_count']}",
                         flush=True,
                     )
                 run_results[name] = backend_res

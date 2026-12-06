@@ -238,7 +238,6 @@ DECLARE
     v_now      TIMESTAMPTZ := clock_timestamp();
     v_expires  TIMESTAMPTZ := v_now + make_interval(secs => p_ttl_seconds);
     v_n        INTEGER := COALESCE(array_length(p_keys, 1), 0);
-    v_lock_key BIGINT;
     v_order_id BIGINT;
     v_resp     TEXT;
     v_existing RECORD;
@@ -251,13 +250,12 @@ BEGIN
         RAISE EXCEPTION 'Unsupported orders table: %', p_table_name;
     END IF;
 
-    FOR v_lock_key IN
+    PERFORM pg_advisory_xact_lock(lk)
+    FROM (
         SELECT DISTINCT hashtextextended(k, 0) AS lk
         FROM unnest(p_keys) AS k
         ORDER BY lk ASC
-    LOOP
-        PERFORM pg_advisory_xact_lock(v_lock_key);
-    END LOOP;
+    ) sorted_locks;
 
     FOR i IN 1..v_n LOOP
         SELECT k.request_hash, k.status, k.response_json, k.expires_at

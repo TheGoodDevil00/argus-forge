@@ -193,192 +193,463 @@
   "go": {
     "warmup": {
       "mode": "warmup",
-      "run_id": "go-warmup-1796272090",
-      "duration_ms": 5009.722486,
-      "total_reqs": 4970,
-      "rps": 992.0709208721626,
+      "run_id": "go-warmup-1796552926",
+      "duration_ms": 5006.513037,
+      "total_reqs": 3996,
+      "rps": 798.1603104731913,
       "failed_rate": 0,
       "failed_count": 0,
-      "checks_passed": 9940,
+      "checks_passed": 7992,
       "checks_failed": 0,
       "dropped_iterations": 0,
       "latency_ms": {
-        "min": 2.571702,
-        "avg": 9.945916075452772,
-        "p50": 9.2688165,
-        "p90": 14.6246521,
-        "p95": 16.728634200000002,
-        "p99": 21.88334275000004,
-        "max": 32.986541
+        "min": 1.53203,
+        "avg": 12.363773973723788,
+        "p50": 7.4483865,
+        "p90": 20.720708000000002,
+        "p95": 26.96780475,
+        "p99": 93.94143460000004,
+        "max": 118.848857
       },
       "ttfb_ms": {
-        "p50": 9.192982,
-        "p95": 16.650059350000003,
-        "p99": 21.790951140000022
+        "p50": 7.384811,
+        "p95": 26.91491125,
+        "p99": 93.84628090000002
       },
-      "db_orders_inserted": 4970
+      "db_orders_inserted": 3996,
+      "db_integrity": {
+        "orders_count": 3996,
+        "completed_idempotency_count": 3996,
+        "dead_letter_outbox_count": 0,
+        "sent_outbox_count": 808,
+        "pending_after_drain": 0,
+        "synchronous_commit": "on",
+        "fsync": "on",
+        "pgbouncer": {
+          "pools": [
+            "argus_forge|argus|50|0|0|0|0|0|0|9|0|0|0|0|0|transaction|",
+            "pgbouncer|pgbouncer|1|0|0|0|0|0|0|0|0|0|0|0|0|statement|"
+          ],
+          "stats": [
+            "argus_forge|274649|274649|314529|357969249|210545341|1250680650|1222475381|140748|201|59|274277|174|38|38|43|20294|9361|9502|8253|22|0|0|37|0",
+            "pgbouncer|0|40|40|0|0|0|0|0|0|0|0|40|0|0|0|0|0|0|0|0|0|0|0|0"
+          ]
+        }
+      }
     },
     "steady_c20": {
       "mode": "steady_c20",
-      "run_id": "go-steady_c20-1796272097",
-      "duration_ms": 20023.549299,
-      "total_reqs": 22541,
-      "rps": 1125.724498859237,
+      "run_id": "go-steady_c20-1796552933",
+      "duration_ms": 20005.864583,
+      "total_reqs": 40555,
+      "rps": 2027.1555788926835,
       "failed_rate": 0,
       "failed_count": 0,
-      "checks_passed": 45082,
+      "checks_passed": 81110,
       "checks_failed": 0,
       "dropped_iterations": 0,
       "latency_ms": {
-        "min": 2.463338,
-        "avg": 17.634857384898503,
-        "p50": 16.398326,
-        "p90": 26.463627,
-        "p95": 30.306081,
-        "p99": 37.87806499999998,
-        "max": 68.501401
+        "min": 1.624718,
+        "avg": 9.73781985348292,
+        "p50": 8.012945,
+        "p90": 15.012068,
+        "p95": 18.82322739999999,
+        "p99": 34.895814439999924,
+        "max": 134.167181
       },
       "ttfb_ms": {
-        "p50": 16.337893,
-        "p95": 30.239574,
-        "p99": 37.81050159999998
+        "p50": 7.955911,
+        "p95": 18.765911499999998,
+        "p99": 34.78896127999999
       },
-      "db_orders_inserted": 22541
+      "db_orders_inserted": 40555,
+      "db_integrity": {
+        "orders_count": 40555,
+        "completed_idempotency_count": 40555,
+        "dead_letter_outbox_count": 0,
+        "sent_outbox_count": 8128,
+        "pending_after_drain": 0,
+        "synchronous_commit": "on",
+        "fsync": "on",
+        "pgbouncer": {
+          "pools": [
+            "argus_forge|argus|50|0|0|0|0|0|0|9|0|0|0|0|0|transaction|",
+            "pgbouncer|pgbouncer|1|0|0|0|0|0|0|0|0|0|0|0|0|statement|"
+          ],
+          "stats": [
+            "argus_forge|290618|290618|332411|371300771|217376470|1351983893|1322675762|140748|205|59|290237|174|193|193|217|152364|77271|6823|6014|3|0|0|192|0",
+            "pgbouncer|0|42|42|0|0|0|0|0|0|0|0|42|0|0|0|0|0|0|0|0|0|0|0|0"
+          ]
+        }
+      }
     },
     "steady_c32": {
       "mode": "steady_c32",
-      "run_id": "go-steady_c32-1796272118",
-      "duration_ms": 20025.731594,
-      "total_reqs": 24025,
-      "rps": 1199.7064819943078,
+      "run_id": "go-steady_c32-1796552955",
+      "duration_ms": 20013.017964,
+      "total_reqs": 46846,
+      "rps": 2340.7763928592854,
       "failed_rate": 0,
       "failed_count": 0,
-      "checks_passed": 48050,
+      "checks_passed": 93692,
       "checks_failed": 0,
       "dropped_iterations": 0,
       "latency_ms": {
-        "min": 3.984729,
-        "avg": 26.535356584807474,
-        "p50": 25.603709,
-        "p90": 36.95540880000001,
-        "p95": 40.87837839999998,
-        "p99": 50.476086199999976,
-        "max": 87.398784
+        "min": 1.678452,
+        "avg": 13.539406113883885,
+        "p50": 10.9137305,
+        "p90": 23.154365,
+        "p95": 33.42579875,
+        "p99": 45.82516615,
+        "max": 65.936853
       },
       "ttfb_ms": {
-        "p50": 25.541481,
-        "p95": 40.797080199999996,
-        "p99": 50.39406504
+        "p50": 10.850939,
+        "p95": 33.36456175,
+        "p99": 45.77770290000001
       },
-      "db_orders_inserted": 24025
+      "db_orders_inserted": 46846,
+      "db_integrity": {
+        "orders_count": 46846,
+        "completed_idempotency_count": 46846,
+        "dead_letter_outbox_count": 0,
+        "sent_outbox_count": 9395,
+        "pending_after_drain": 0,
+        "synchronous_commit": "on",
+        "fsync": "on",
+        "pgbouncer": {
+          "pools": [
+            "argus_forge|argus|50|0|0|0|0|0|0|10|0|0|0|0|0|transaction|",
+            "pgbouncer|pgbouncer|1|0|0|0|0|0|0|0|0|0|0|0|0|statement|"
+          ],
+          "stats": [
+            "argus_forge|302915|302915|346403|385089172|225125623|1467768285|1437342498|141596|211|59|302522|174|518|518|585|476968|254488|7847|6882|2|0|0|517|0",
+            "pgbouncer|0|44|44|0|0|0|0|0|0|0|0|44|0|0|0|0|0|0|0|0|0|0|0|0"
+          ]
+        }
+      }
     },
     "steady_c64": {
       "mode": "steady_c64",
-      "run_id": "go-steady_c64-1796272140",
-      "duration_ms": 20036.722014,
-      "total_reqs": 24635,
-      "rps": 1229.4925279088618,
+      "run_id": "go-steady_c64-1796552978",
+      "duration_ms": 20008.021103,
+      "total_reqs": 72957,
+      "rps": 3646.3875974751363,
       "failed_rate": 0,
       "failed_count": 0,
-      "checks_passed": 49270,
+      "checks_passed": 145914,
       "checks_failed": 0,
       "dropped_iterations": 0,
       "latency_ms": {
-        "min": 25.53098,
-        "avg": 51.883251481388,
-        "p50": 50.098654,
-        "p90": 64.9868866,
-        "p95": 70.1943628,
-        "p99": 84.1183144,
-        "max": 121.420916
+        "min": 2.183666,
+        "avg": 17.418094173485958,
+        "p50": 16.124182,
+        "p90": 26.648398600000007,
+        "p95": 30.958658199999988,
+        "p99": 41.86859476,
+        "max": 90.328848
       },
       "ttfb_ms": {
-        "p50": 50.030147,
-        "p95": 70.0960582,
-        "p99": 83.49756689999998
+        "p50": 16.068263,
+        "p95": 30.9012866,
+        "p99": 41.796751600000086
       },
-      "db_orders_inserted": 24635
+      "db_orders_inserted": 72957,
+      "db_integrity": {
+        "orders_count": 72957,
+        "completed_idempotency_count": 72957,
+        "dead_letter_outbox_count": 0,
+        "sent_outbox_count": 14639,
+        "pending_after_drain": 0,
+        "synchronous_commit": "on",
+        "fsync": "on",
+        "pgbouncer": {
+          "pools": [
+            "argus_forge|argus|50|0|0|0|0|0|0|10|0|0|0|0|0|transaction|",
+            "pgbouncer|pgbouncer|1|0|0|0|0|0|0|0|0|0|0|0|0|statement|"
+          ],
+          "stats": [
+            "argus_forge|313592|313592|358981|404052497|236990680|1577244523|1544452930|141596|247|59|313166|174|507|507|579|578326|329790|8462|7312|1|1|0|506|0",
+            "pgbouncer|0|46|46|0|0|0|0|0|0|0|0|46|0|0|0|0|0|0|0|0|0|0|0|0"
+          ]
+        }
+      }
     },
     "replay_c64": {
       "mode": "replay_c64",
-      "run_id": "go-replay_c64-1796272162",
-      "duration_ms": 15312.327848,
-      "total_reqs": 27947,
-      "rps": 1825.1307232590543,
+      "run_id": "go-replay_c64-1796553000",
+      "duration_ms": 15157.07386,
+      "total_reqs": 372437,
+      "rps": 24571.82721678708,
       "failed_rate": 0,
       "failed_count": 0,
-      "checks_passed": 55694,
+      "checks_passed": 744674,
       "checks_failed": 0,
       "dropped_iterations": 0,
       "latency_ms": {
-        "min": 2.190043,
-        "avg": 34.28207099212792,
-        "p50": 32.994781,
-        "p90": 41.9089338,
-        "p95": 46.483880199999994,
-        "p99": 65.49085834,
-        "max": 116.824015
+        "min": 0.073494,
+        "avg": 2.4157398297644916,
+        "p50": 1.935099,
+        "p90": 4.9501838000000005,
+        "p95": 6.049873400000002,
+        "p99": 9.055890640000001,
+        "max": 35.339996
       },
       "ttfb_ms": {
-        "p50": 32.943912,
-        "p95": 46.40171279999997,
-        "p99": 65.4422696
+        "p50": 1.879764,
+        "p95": 5.942552,
+        "p99": 8.776771800000006
       },
-      "db_orders_inserted": 100
+      "db_orders_inserted": 100,
+      "db_integrity": {
+        "orders_count": 100,
+        "completed_idempotency_count": 100,
+        "dead_letter_outbox_count": 0,
+        "sent_outbox_count": 20,
+        "pending_after_drain": 0,
+        "synchronous_commit": "on",
+        "fsync": "on",
+        "pgbouncer": {
+          "pools": [
+            "argus_forge|argus|50|0|0|0|0|0|0|9|1|0|0|0|0|transaction|",
+            "pgbouncer|pgbouncer|1|0|0|0|0|0|0|0|0|0|0|0|0|statement|"
+          ],
+          "stats": [
+            "argus_forge|313734|313734|359183|404097007|237009926|1577438125|1544614023|141596|248|59|313294|174|421|421|481|478818|272984|8438|7285|1|0|0|420|0",
+            "pgbouncer|0|48|48|0|0|0|0|0|0|0|0|48|0|0|0|0|0|0|0|0|0|0|0|0"
+          ]
+        }
+      }
     },
     "open_loop_150rps": {
       "mode": "open_loop_150rps",
-      "run_id": "go-open_loop_150rps-1796272178",
-      "duration_ms": 20006.051894,
-      "total_reqs": 3001,
-      "rps": 150.00460940021992,
+      "run_id": "go-open_loop_150rps-1796553017",
+      "duration_ms": 20001.304797,
+      "total_reqs": 3000,
+      "rps": 149.99021466089405,
       "failed_rate": 0,
       "failed_count": 0,
-      "checks_passed": 6002,
+      "checks_passed": 6000,
       "checks_failed": 0,
       "dropped_iterations": 0,
       "latency_ms": {
-        "min": 2.29779,
-        "avg": 3.8753940236587883,
-        "p50": 3.720535,
-        "p90": 5.008792,
-        "p95": 5.422499,
-        "p99": 6.966426,
-        "max": 13.121711
+        "min": 1.181063,
+        "avg": 2.3579889560000025,
+        "p50": 2.0142725,
+        "p90": 2.9501163,
+        "p95": 3.455058299999988,
+        "p99": 8.347389109999988,
+        "max": 68.743157
       },
       "ttfb_ms": {
-        "p50": 3.568969,
-        "p95": 5.243164,
-        "p99": 6.822086
+        "p50": 1.868804,
+        "p95": 3.281824349999999,
+        "p99": 8.231702889999996
       },
-      "db_orders_inserted": 3001
+      "db_orders_inserted": 3000,
+      "db_integrity": {
+        "orders_count": 3000,
+        "completed_idempotency_count": 3000,
+        "dead_letter_outbox_count": 0,
+        "sent_outbox_count": 640,
+        "pending_after_drain": 0,
+        "synchronous_commit": "on",
+        "fsync": "on",
+        "pgbouncer": {
+          "pools": [
+            "argus_forge|argus|50|0|0|0|0|0|0|8|2|0|0|0|0|transaction|",
+            "pgbouncer|pgbouncer|1|0|0|0|0|0|0|0|0|0|0|0|0|statement|"
+          ],
+          "stats": [
+            "argus_forge|316884|316884|362599|405302532|237555089|1582292052|1549410172|143542|249|59|316423|174|227|227|263|329391|202547|8198|6919|0|0|0|226|0",
+            "pgbouncer|0|50|50|0|0|0|0|0|0|0|0|50|0|0|0|0|0|0|0|0|0|0|0|0"
+          ]
+        }
+      }
     },
     "ramping_stress": {
       "mode": "ramping_stress",
-      "run_id": "go-ramping_stress-1796272200",
-      "duration_ms": 35003.483656,
-      "total_reqs": 37299,
-      "rps": 1065.579653915576,
+      "run_id": "go-ramping_stress-1796553039",
+      "duration_ms": 35002.267413,
+      "total_reqs": 78901,
+      "rps": 2254.1682534170864,
       "failed_rate": 0,
       "failed_count": 0,
-      "checks_passed": 74598,
+      "checks_passed": 157802,
       "checks_failed": 0,
       "dropped_iterations": 0,
       "latency_ms": {
-        "min": 2.138774,
-        "avg": 40.629071321402584,
-        "p50": 36.024957,
-        "p90": 78.82227740000002,
-        "p95": 90.34437100000001,
-        "p99": 114.87007575999999,
-        "max": 160.053053
+        "min": 1.18015,
+        "avg": 19.126463559435344,
+        "p50": 15.971785,
+        "p90": 35.948251,
+        "p95": 47.728475,
+        "p99": 68.396078,
+        "max": 347.266237
       },
       "ttfb_ms": {
-        "p50": 35.941448,
-        "p95": 90.27068339999998,
-        "p99": 114.77087127999995
+        "p50": 15.922252,
+        "p95": 47.670226,
+        "p99": 68.34352
       },
-      "db_orders_inserted": 37299
+      "db_orders_inserted": 78901,
+      "db_integrity": {
+        "orders_count": 78901,
+        "completed_idempotency_count": 78901,
+        "dead_letter_outbox_count": 0,
+        "sent_outbox_count": 15865,
+        "pending_after_drain": 0,
+        "synchronous_commit": "on",
+        "fsync": "on",
+        "pgbouncer": {
+          "pools": [
+            "argus_forge|argus|50|0|0|0|0|0|0|10|0|0|0|0|0|transaction|",
+            "pgbouncer|pgbouncer|1|0|0|0|0|0|0|0|0|0|0|0|0|statement|"
+          ],
+          "stats": [
+            "argus_forge|335290|335290|383693|427861752|250557012|1786726779|1751745109|144114|252|60|334816|174|329|329|379|434863|258557|9851|8431|0|0|0|328|0",
+            "pgbouncer|0|52|52|0|0|0|0|0|0|0|0|52|0|0|0|0|0|0|0|0|0|0|0|0"
+          ]
+        }
+      }
+    },
+    "steady_c128": {
+      "mode": "steady_c128",
+      "run_id": "go-steady_c128-1796553076",
+      "duration_ms": 20018.154403,
+      "total_reqs": 76017,
+      "rps": 3797.403020760385,
+      "failed_rate": 0,
+      "failed_count": 0,
+      "checks_passed": 152034,
+      "checks_failed": 0,
+      "dropped_iterations": 0,
+      "latency_ms": {
+        "min": 2.865987,
+        "avg": 33.542896682873675,
+        "p50": 25.421876,
+        "p90": 47.16062100000002,
+        "p95": 91.01033859999994,
+        "p99": 218.88253876,
+        "max": 360.500426
+      },
+      "ttfb_ms": {
+        "p50": 25.372569,
+        "p95": 90.97423539999996,
+        "p99": 218.85501832
+      },
+      "db_orders_inserted": 76017,
+      "db_integrity": {
+        "orders_count": 76017,
+        "completed_idempotency_count": 76017,
+        "dead_letter_outbox_count": 0,
+        "sent_outbox_count": 15302,
+        "pending_after_drain": 0,
+        "synchronous_commit": "on",
+        "fsync": "on",
+        "pgbouncer": {
+          "pools": [
+            "argus_forge|argus|50|0|0|0|0|0|0|10|0|0|0|0|0|transaction|",
+            "pgbouncer|pgbouncer|1|0|0|0|0|0|0|0|0|0|0|0|0|statement|"
+          ],
+          "stats": [
+            "argus_forge|342084|342084|392570|446363249|262830670|1918784340|1881481998|144114|252|66|341600|174|386|386|459|628434|386768|13330|11061|0|0|0|385|0",
+            "pgbouncer|0|54|54|0|0|0|0|0|0|0|0|54|0|0|0|0|0|0|0|0|0|0|0|0"
+          ]
+        }
+      }
+    },
+    "burst_2500rps": {
+      "mode": "burst_2500rps",
+      "run_id": "go-burst_2500rps-1796553103",
+      "duration_ms": 45007.773428,
+      "total_reqs": 97496,
+      "rps": 2166.203581609445,
+      "failed_rate": 0,
+      "failed_count": 0,
+      "checks_passed": 194992,
+      "checks_failed": 0,
+      "dropped_iterations": 0,
+      "latency_ms": {
+        "min": 1.028556,
+        "avg": 11.178892046555768,
+        "p50": 9.0847535,
+        "p90": 20.543441,
+        "p95": 25.532828000000002,
+        "p99": 41.95307015,
+        "max": 121.582481
+      },
+      "ttfb_ms": {
+        "p50": 9.0125525,
+        "p95": 25.46605275,
+        "p99": 41.86941600000002
+      },
+      "db_orders_inserted": 97496,
+      "db_integrity": {
+        "orders_count": 97496,
+        "completed_idempotency_count": 97496,
+        "dead_letter_outbox_count": 0,
+        "sent_outbox_count": 19600,
+        "pending_after_drain": 0,
+        "synchronous_commit": "on",
+        "fsync": "on",
+        "pgbouncer": {
+          "pools": [
+            "argus_forge|argus|50|0|0|0|0|0|0|9|1|0|0|0|0|transaction|",
+            "pgbouncer|pgbouncer|1|0|0|0|0|0|0|0|0|0|0|0|0|statement|"
+          ],
+          "stats": [
+            "argus_forge|379782|379782|433434|477810112|279211224|2097849612|2057617210|144114|283|66|379266|174|559|559|630|645041|370543|8191|7169|0|0|0|559|0",
+            "pgbouncer|0|56|56|0|0|0|0|0|0|0|0|56|0|0|0|0|0|0|0|0|0|0|0|0"
+          ]
+        }
+      }
+    },
+    "mixed_burst_2500rps": {
+      "mode": "mixed_burst_2500rps",
+      "run_id": "go-mixed_burst_2500rps-1796553150",
+      "duration_ms": 30198.571214,
+      "total_reqs": 75100,
+      "rps": 2486.8726228075247,
+      "failed_rate": 0,
+      "failed_count": 0,
+      "checks_passed": 150000,
+      "checks_failed": 0,
+      "dropped_iterations": 0,
+      "latency_ms": {
+        "min": 0.114563,
+        "avg": 9.264241833914861,
+        "p50": 7.412775,
+        "p90": 19.505315900000003,
+        "p95": 24.111484700000013,
+        "p99": 38.888243949999854,
+        "max": 101.365614
+      },
+      "ttfb_ms": {
+        "p50": 7.337181,
+        "p95": 24.026874750000008,
+        "p99": 38.79322582999996
+      },
+      "db_orders_inserted": 57600,
+      "db_integrity": {
+        "orders_count": 57600,
+        "completed_idempotency_count": 57600,
+        "dead_letter_outbox_count": 0,
+        "sent_outbox_count": 12620,
+        "pending_after_drain": 0,
+        "synchronous_commit": "on",
+        "fsync": "on",
+        "pgbouncer": {
+          "pools": [
+            "argus_forge|argus|50|0|0|0|0|0|0|9|1|0|0|0|0|transaction|",
+            "pgbouncer|pgbouncer|1|0|0|0|0|0|0|0|0|0|0|0|0|statement|"
+          ],
+          "stats": [
+            "argus_forge|398760|398760|454411|496519508|289238976|2200882558|2158684136|144114|285|66|398214|174|672|672|743|592978|337645|4967|4410|0|0|0|671|0",
+            "pgbouncer|0|58|58|0|0|0|0|0|0|0|0|58|0|0|0|0|0|0|0|0|0|0|0|0"
+          ]
+        }
+      }
     }
   },
   "rust": {
@@ -571,5 +842,28 @@
       },
       "db_orders_inserted": 43273
     }
+  },
+  "_metadata": {
+    "recorded_at_utc": "2026-12-06T10:28:44.630230+00:00",
+    "git_commit": "5e73d09431abdfb5f1825062117d7f2b8dd3eea6",
+    "git_dirty": true,
+    "host_platform": "Windows-11-10.0.26300-SP0",
+    "host_machine": "AMD64",
+    "container_limits": {
+      "cpuset_cpus": "0,1",
+      "cpus": "2.0",
+      "memory": "1024m"
+    },
+    "k6_cpuset_cpus": "2-11",
+    "python_workers": 2,
+    "effective_aggregate_config": {
+      "pool_size": 24,
+      "max_overflow": 12,
+      "limiter_cap": 64,
+      "rate_per_sec": 10000,
+      "rate_cap": 2000,
+      "relay_concurrency": 10
+    },
+    "run": 1
   }
 }

@@ -28,7 +28,7 @@ services:
       - -c
       - fsync=on
       - -c
-      - commit_delay=1000
+      - commit_delay=500
       - -c
       - commit_siblings=5
       - -c
@@ -38,9 +38,11 @@ services:
       - -c
       - effective_io_concurrency=200
       - -c
-      - autovacuum_vacuum_scale_factor=0.05
+      - autovacuum_vacuum_scale_factor=0.1
       - -c
-      - autovacuum_analyze_scale_factor=0.02
+      - autovacuum_analyze_scale_factor=0.1
+      - -c
+      - autovacuum_analyze_threshold=10000
 
   pgbouncer:
     cpuset: "0,1"

@@ -6,6 +6,7 @@ const MODE = __ENV.SCENARIO_MODE || 'steady_c20';
 const RUN_ID = __ENV.RUN_ID || `run-${Date.now()}`;
 const EMAIL_RATIO = parseFloat(__ENV.EMAIL_RATIO || '0.2');
 const REPLAY_POOL_SIZE = parseInt(__ENV.REPLAY_POOL_SIZE || '100', 10);
+const BURST_RATE = parseInt(__ENV.BURST_RATE || '2500', 10);
 
 function buildOptions() {
   const common = {
@@ -102,6 +103,60 @@ function buildOptions() {
           },
         },
       };
+    case 'steady_c128':
+      return {
+        ...common,
+        scenarios: {
+          steady_c128: {
+            executor: 'constant-vus',
+            vus: 128,
+            duration: __ENV.DURATION || '20s',
+          },
+        },
+      };
+    case 'burst_2500rps':
+      return {
+        ...common,
+        thresholds: {
+          http_req_failed: ['rate==0'],
+          dropped_iterations: ['count==0'],
+          http_req_duration: ['p(99)<100'],
+        },
+        scenarios: {
+          burst_2500rps: {
+            executor: 'ramping-arrival-rate',
+            startRate: 500,
+            timeUnit: '1s',
+            preAllocatedVUs: 350,
+            maxVUs: 800,
+            stages: [
+              { target: Math.round(BURST_RATE * 0.6), duration: '5s' },
+              { target: BURST_RATE, duration: '5s' },
+              { target: BURST_RATE, duration: '30s' },
+              { target: 500, duration: '5s' },
+            ],
+          },
+        },
+      };
+    case 'mixed_burst_2500rps':
+      return {
+        ...common,
+        thresholds: {
+          http_req_failed: ['rate==0'],
+          dropped_iterations: ['count==0'],
+          http_req_duration: ['p(99)<100'],
+        },
+        scenarios: {
+          mixed_burst_2500rps: {
+            executor: 'constant-arrival-rate',
+            rate: parseInt(__ENV.RATE || String(BURST_RATE), 10),
+            timeUnit: '1s',
+            duration: __ENV.DURATION || '30s',
+            preAllocatedVUs: 350,
+            maxVUs: 800,
+          },
+        },
+      };
     default:
       throw new Error(`Unknown SCENARIO_MODE: ${MODE}`);
   }
@@ -110,7 +165,8 @@ function buildOptions() {
 export const options = buildOptions();
 
 export function setup() {
-  if (MODE === 'replay_c64') {
+  const needsSeed = MODE === 'replay_c64' || MODE === 'mixed_burst_2500rps';
+  if (needsSeed) {
     for (let i = 0; i < REPLAY_POOL_SIZE; i++) {
       const sku = `plan-${i % 5}`;
       const res = http.post(
@@ -129,11 +185,44 @@ export function setup() {
       }
     }
   }
-  return { seeded: MODE === 'replay_c64' };
+  return { seeded: needsSeed };
 }
 
 export default function () {
   const seq = (__VU - 1) * 1000000 + __ITER;
+  if (MODE === 'mixed_burst_2500rps') {
+    const bucket = seq % 100;
+    if (bucket >= 90) {
+      const hRes = http.get(`${BASE_URL}/healthz`, {
+        tags: { name: 'GET /healthz' },
+      });
+      check(hRes, {
+        'healthz 200': (r) => r.status === 200,
+        'healthz healthy': (r) => r.body && r.body.indexOf('"healthy":true') !== -1,
+      });
+      return;
+    }
+    if (bucket >= 75) {
+      const slot = seq % REPLAY_POOL_SIZE;
+      const rRes = http.post(
+        `${BASE_URL}/orders`,
+        JSON.stringify({ sku: `plan-${slot % 5}`, send_email: (slot % 10) < Math.round(EMAIL_RATIO * 10) }),
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': `${RUN_ID}-replay-${slot}`,
+          },
+          tags: { name: 'POST /orders replay' },
+        }
+      );
+      check(rRes, {
+        'status is 201': (r) => r.status === 201,
+        'has order_id': (r) => r.body && r.body.indexOf('order_id') !== -1,
+      });
+      return;
+    }
+  }
+
   let idemKey;
   let skuIdx;
   if (MODE === 'replay_c64') {
