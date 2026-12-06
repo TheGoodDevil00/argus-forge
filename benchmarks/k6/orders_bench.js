@@ -7,6 +7,8 @@ const RUN_ID = __ENV.RUN_ID || `run-${Date.now()}`;
 const EMAIL_RATIO = parseFloat(__ENV.EMAIL_RATIO || '0.2');
 const REPLAY_POOL_SIZE = parseInt(__ENV.REPLAY_POOL_SIZE || '100', 10);
 const BURST_RATE = parseInt(__ENV.BURST_RATE || '2500', 10);
+const BASELINE_RPS = parseInt(__ENV.BASELINE_RPS || '350', 10);
+const SPIKE_RPS = parseInt(__ENV.SPIKE_RPS || '2800', 10);
 
 function buildOptions() {
   const common = {
@@ -154,6 +156,31 @@ function buildOptions() {
             duration: __ENV.DURATION || '30s',
             preAllocatedVUs: 350,
             maxVUs: 800,
+          },
+        },
+      };
+    case 'spike_profile':
+      return {
+        ...common,
+        thresholds: {
+          http_req_failed: ['rate<0.01'],
+          dropped_iterations: ['count==0'],
+          http_req_duration: ['p(99)<250'],
+        },
+        scenarios: {
+          spike_profile: {
+            executor: 'ramping-arrival-rate',
+            startRate: BASELINE_RPS,
+            timeUnit: '1s',
+            preAllocatedVUs: parseInt(__ENV.PREALLOCATED_VUS || '450', 10),
+            maxVUs: parseInt(__ENV.MAX_VUS || '1200', 10),
+            stages: [
+              { target: BASELINE_RPS, duration: __ENV.WARMUP_DURATION || '2m' },
+              { target: SPIKE_RPS, duration: __ENV.RAMP_UP_DURATION || '15s' },
+              { target: SPIKE_RPS, duration: __ENV.HOLD_DURATION || '2m' },
+              { target: BASELINE_RPS, duration: __ENV.RAMP_DOWN_DURATION || '1s' },
+              { target: BASELINE_RPS, duration: __ENV.RECOVERY_DURATION || '3m' },
+            ],
           },
         },
       };

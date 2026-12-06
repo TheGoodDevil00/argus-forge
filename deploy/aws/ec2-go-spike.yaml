@@ -1,0 +1,313 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Ephemeral 3-node single-AZ Free-Tier EC2 benchmark stack (Go App c7i-flex.large, Postgres+PgBouncer+Mailpit m7i-flex.large, k6 LoadGen c7i-flex.large) - IMDSv2, SSM-only, encrypted gp3, zero NAT GW
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: Target VPC ID where security groups are created
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Public subnet ID in a single Availability Zone for all 3 instances
+  DbInstanceType:
+    Type: String
+    Default: m7i-flex.large
+    AllowedValues:
+      - m7i-flex.large
+      - c7i-flex.large
+    Description: Free-Tier-eligible instance type for Postgres, PgBouncer, and Mailpit
+  BackendInstanceType:
+    Type: String
+    Default: c7i-flex.large
+    AllowedValues:
+      - c7i-flex.large
+      - m7i-flex.large
+    Description: Free-Tier-eligible instance type for Go HTTP backend
+  LoadGenInstanceType:
+    Type: String
+    Default: m7i-flex.large
+    AllowedValues:
+      - c7i-flex.large
+      - m7i-flex.large
+    Description: Free-Tier-eligible instance type for k6 load generator
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: SSM parameter path for latest Amazon Linux 2023 x86_64 AMI
+  ArtifactBucketName:
+    Type: String
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    Description: Globally unique S3 bucket name for staging Go image, k6 script, and compact results
+
+Resources:
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BucketName: !Ref ArtifactBucketName
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireEphemeralArtifacts
+            Status: Enabled
+            ExpirationInDays: 1
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+
+  ArtifactBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt ArtifactBucket.Arn
+              - !Sub "${ArtifactBucket.Arn}/*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: "sts:AssumeRole"
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - PolicyName: ReadStagingArtifacts
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - "s3:GetObject"
+                Resource: !Sub "${ArtifactBucket.Arn}/*"
+              - Effect: Allow
+                Action:
+                  - "s3:PutObject"
+                Resource: !Sub "${ArtifactBucket.Arn}/soak/*"
+              - Effect: Allow
+                Action:
+                  - "s3:ListBucket"
+                Resource: !GetAtt ArtifactBucket.Arn
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref InstanceRole
+
+  LoadGenSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Argus spike k6 load generator SG - zero inbound access
+      VpcId: !Ref VpcId
+
+  BackendSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Argus spike Go backend SG - allows TCP 9001 from LoadGen SG only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 9001
+          ToPort: 9001
+          SourceSecurityGroupId: !Ref LoadGenSecurityGroup
+          Description: Allow HTTP benchmark traffic on port 9001 from LoadGenSecurityGroup
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Argus spike DB SG - allows PgBouncer 6432 and Mailpit 1025 from Go Backend SG only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 6432
+          ToPort: 6432
+          SourceSecurityGroupId: !Ref BackendSecurityGroup
+          Description: Allow PgBouncer traffic from Go backend
+        - IpProtocol: tcp
+          FromPort: 1025
+          ToPort: 1025
+          SourceSecurityGroupId: !Ref BackendSecurityGroup
+          Description: Allow Mailpit SMTP traffic from Go backend
+
+  DbLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        IamInstanceProfile:
+          Name: !Ref InstanceProfile
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+          HttpPutResponseHopLimit: 2
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 16
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            SubnetId: !Ref SubnetId
+            Groups:
+              - !Ref DbSecurityGroup
+        UserData:
+          Fn::Base64: |
+            #!/bin/bash
+            set -euxo pipefail
+            dnf install -y docker
+            systemctl enable --now docker
+            mkdir -p /opt/argus
+
+  BackendLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        IamInstanceProfile:
+          Name: !Ref InstanceProfile
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+          HttpPutResponseHopLimit: 2
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 12
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            SubnetId: !Ref SubnetId
+            Groups:
+              - !Ref BackendSecurityGroup
+        UserData:
+          Fn::Base64: |
+            #!/bin/bash
+            set -euxo pipefail
+            dnf install -y docker iproute-tc
+            systemctl enable --now docker
+            mkdir -p /opt/argus
+
+  LoadGenLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        IamInstanceProfile:
+          Name: !Ref InstanceProfile
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+          HttpPutResponseHopLimit: 2
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 16
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            SubnetId: !Ref SubnetId
+            Groups:
+              - !Ref LoadGenSecurityGroup
+        UserData:
+          Fn::Base64: |
+            #!/bin/bash
+            set -euxo pipefail
+            dnf install -y docker
+            systemctl enable --now docker
+            mkdir -p /opt/k6
+            docker pull grafana/k6:2.4.0
+
+  DbInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: ArtifactBucketPolicy
+    Properties:
+      InstanceType: !Ref DbInstanceType
+      LaunchTemplate:
+        LaunchTemplateId: !Ref DbLaunchTemplate
+        Version: !GetAtt DbLaunchTemplate.LatestVersionNumber
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-db"
+        - Key: Role
+          Value: db
+
+  GoBackendInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: ArtifactBucketPolicy
+    Properties:
+      InstanceType: !Ref BackendInstanceType
+      LaunchTemplate:
+        LaunchTemplateId: !Ref BackendLaunchTemplate
+        Version: !GetAtt BackendLaunchTemplate.LatestVersionNumber
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-go-backend"
+        - Key: Role
+          Value: go-backend
+
+  LoadGenInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: ArtifactBucketPolicy
+    Properties:
+      InstanceType: !Ref LoadGenInstanceType
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LoadGenLaunchTemplate
+        Version: !GetAtt LoadGenLaunchTemplate.LatestVersionNumber
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-k6-loadgen"
+        - Key: Role
+          Value: k6-loadgen
+
+Outputs:
+  ArtifactBucketName:
+    Value: !Ref ArtifactBucket
+  DbInstanceId:
+    Value: !Ref DbInstance
+  DbPrivateIp:
+    Value: !GetAtt DbInstance.PrivateIp
+  BackendInstanceId:
+    Value: !Ref GoBackendInstance
+  BackendPrivateIp:
+    Value: !GetAtt GoBackendInstance.PrivateIp
+  LoadGenInstanceId:
+    Value: !Ref LoadGenInstance
+  LoadGenPrivateIp:
+    Value: !GetAtt LoadGenInstance.PrivateIp
