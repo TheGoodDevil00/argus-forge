@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	_ "net/http/pprof"
 	"os"
 	"os/signal"
 	"sort"
@@ -672,6 +673,15 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 			log.Fatal(err)
 		}
 	}()
+
+	if pprofAddr := strings.TrimSpace(os.Getenv("ARGUS_PPROF_ADDR")); pprofAddr != "" {
+		go func() {
+			log.Printf("pprof listening on %s", pprofAddr)
+			if err := http.ListenAndServe(pprofAddr, nil); err != nil {
+				log.Printf("pprof stopped: %v", err)
+			}
+		}()
+	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
