@@ -100,6 +100,10 @@ func (a *OrdersApp) Startup(ctx context.Context) error {
 		_ = a.lifecycle.StopAll(context.Background())
 		return err
 	}
+	if err := migrations.EnsureOrderProcedures(ctx, a.db); err != nil {
+		_ = a.lifecycle.StopAll(context.Background())
+		return err
+	}
 	return nil
 }
 
@@ -218,33 +222,29 @@ func (a *OrdersApp) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Invalid sku"})
 		return
 	}
-	payload := map[string]any{"sku": sku}
+	reqHash := db.CanonicalRequestHashSKU(sku)
+	sendEmail := req.SendEmail == nil || *req.SendEmail
+	var corrID string
+	if op := core.FromContext(r.Context()); op != nil {
+		corrID = op.CorrelationID
+	}
 
-	result, err := db.ExecuteIdempotentTx(
+	rawResp, err := CreateOrderSingleRT(
 		r.Context(),
 		a.db,
+		"example_http_orders",
 		idemKey,
-		payload,
+		reqHash,
+		sku,
 		86_400.0,
-		"",
-		nil,
-		nil,
-		func(ctx context.Context, tx pgx.Tx) (map[string]any, error) {
-			var orderID int64
-			if err := tx.QueryRow(
-				ctx,
-				"INSERT INTO example_http_orders (sku) VALUES ($1) RETURNING id",
-				sku,
-			).Scan(&orderID); err != nil {
-				return nil, err
-			}
-			if _, err := a.outbox.Enqueue(ctx, tx, "order.created", map[string]any{"order_id": orderID}, db.EnqueueOptions{}); err != nil {
-				return nil, err
-			}
-			return map[string]any{"order_id": orderID, "sku": sku}, nil
-		},
+		sendEmail,
+		"order.created",
+		`{"order_id":__ORDER_ID__}`,
+		corrID,
+		5,
 	)
 	if err != nil {
+		WriteRetryAfterHeaders(w.Header(), err)
 		var ae *core.ArgusError
 		if errors.As(err, &ae) {
 			writeJSON(w, r, core.HTTPStatusForError(err), ae.ToMap())
@@ -253,7 +253,7 @@ func (a *OrdersApp) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, r, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, r, http.StatusCreated, result)
+	writeRawJSON(w, r, http.StatusCreated, []byte(rawResp))
 }
 
 func writeRawJSON(w http.ResponseWriter, r *http.Request, status int, raw []byte) {

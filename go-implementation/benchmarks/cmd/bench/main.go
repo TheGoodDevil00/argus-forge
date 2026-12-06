@@ -28,6 +28,7 @@ import (
 	"github.com/TheGoodDevil00/argus-forge/go/core"
 	"github.com/TheGoodDevil00/argus-forge/go/db"
 	"github.com/TheGoodDevil00/argus-forge/go/db/migrations"
+	"github.com/TheGoodDevil00/argus-forge/go/examples/httpadapter"
 	"github.com/TheGoodDevil00/argus-forge/go/mail"
 	"github.com/jackc/pgx/v5"
 )
@@ -474,12 +475,18 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 	ratePerSec := envFloat("ARGUS_RATE_PER_SEC", 10_000.0)
 	rateCap := envFloat("ARGUS_RATE_CAP", 2_000.0)
 	relayConc := envInt("ARGUS_RELAY_CONCURRENCY", 10)
+	relayBatchSize := envInt("ARGUS_RELAY_BATCH_SIZE", 200)
+	relayPollMS := envFloat("ARGUS_RELAY_POLL_MS", 25.0)
+	smtpMaxConns := envInt("ARGUS_SMTP_MAX_CONNS", 20)
 	enableRelay := envBool("ARGUS_ENABLE_OUTBOX_RELAY", true)
 
 	engine := newBenchDB(ctx, dsn, pgbouncer, poolSize, maxOverflow)
 	defer func() { _ = engine.Stop(context.Background()) }()
 
 	if err := migrations.EnsureCanonicalSchema(ctx, engine); err != nil {
+		log.Fatal(err)
+	}
+	if err := migrations.EnsureOrderProcedures(ctx, engine); err != nil {
 		log.Fatal(err)
 	}
 	truncateTables := func(c context.Context) error {
@@ -501,7 +508,7 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 
 	smtpCfg := mail.DefaultSmtpSettings(smtpHost, smtpPort)
 	smtpCfg.StartTLS = false
-	smtpCfg.MaxConnections = 10
+	smtpCfg.MaxConnections = smtpMaxConns
 	transport, err := mail.NewSmtpTransport(smtpCfg, "bench-smtp", nil, nil)
 	if err != nil {
 		log.Fatal(err)
@@ -517,9 +524,13 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 	writer := db.NewOutboxWriter(nil)
 	sender, _ := mail.NewMailSender(transport, mail.MailSenderConfig{})
 	mailQueue := mail.NewMailDeliveryQueue(writer, sender, "")
+	pollSec := relayPollMS / 1000.0
+	if pollSec <= 0 {
+		pollSec = 0.025
+	}
 	relay, err := db.NewOutboxRelay(engine, db.OutboxRelayConfig{
-		BatchSize:              50,
-		PollIntervalSeconds:    0.05,
+		BatchSize:              relayBatchSize,
+		PollIntervalSeconds:    pollSec,
 		MaxPollIntervalSeconds: 1.0,
 		HandlerConcurrency:     relayConc,
 	})
@@ -532,10 +543,22 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 			log.Fatal(err)
 		}
 		defer func() { _ = relay.Stop(context.Background()) }()
-	}
 
-	fromAddr, _ := mail.NewEmailAddress("noreply@argus-forge.local", nil)
-	toAddr, _ := mail.NewEmailAddress("bench@example.com", nil)
+		pruneStop := make(chan struct{})
+		defer close(pruneStop)
+		go func() {
+			ticker := time.NewTicker(15 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-pruneStop:
+					return
+				case <-ticker.C:
+					_, _ = relay.CleanupSent(context.Background(), 60.0, 1000)
+				}
+			}
+		}()
+	}
 
 	var (
 		hdrContentTypeJSON   = []string{"application/json"}
@@ -671,45 +694,37 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 		w.Header().Set("X-Request-Id", op.CorrelationID)
 
 		if _, rlErr := rateLimiter.Acquire(opCtx, "ingress", 1.0, true, nil); rlErr != nil {
+			httpadapter.WriteRetryAfterHeaders(w.Header(), rlErr)
 			writeArgusError(w, r, rlErr)
 			return
 		}
-		out, execErr := concurrency.RunLimited(opCtx, limiter, nil, func(lCtx context.Context) (map[string]any, error) {
-			return db.ExecuteIdempotentTx(
+		reqHash := db.CanonicalRequestHashSKU(req.SKU)
+		var outboxPayload string
+		if req.SendEmail {
+			outboxPayload = httpadapter.BuildEmailOutboxPayload("noreply@argus-forge.local", "bench@example.com", "Confirmed "+req.SKU)
+		}
+		rawResp, execErr := concurrency.RunLimited(opCtx, limiter, nil, func(lCtx context.Context) (string, error) {
+			return httpadapter.CreateOrderSingleRT(
 				lCtx,
 				engine,
+				"hetzner_bench_orders",
 				idemKey,
-				map[string]any{"sku": req.SKU},
+				reqHash,
+				req.SKU,
 				300.0,
-				"",
-				nil,
-				nil,
-				func(txCtx context.Context, tx pgx.Tx) (map[string]any, error) {
-					var orderID int64
-					if e := tx.QueryRow(txCtx, "INSERT INTO hetzner_bench_orders (sku) VALUES ($1) RETURNING id", req.SKU).Scan(&orderID); e != nil {
-						return nil, e
-					}
-					if req.SendEmail {
-						body := fmt.Sprintf("Confirmed %s", req.SKU)
-						_, e := mailQueue.EnqueueEmail(txCtx, tx, mail.EmailMessageData{
-							Sender:   fromAddr,
-							To:       []mail.EmailAddress{toAddr},
-							Subject:  fmt.Sprintf("Order %d", orderID),
-							TextBody: &body,
-						}, 5, nil)
-						if e != nil {
-							return nil, e
-						}
-					}
-					return map[string]any{"order_id": orderID, "sku": req.SKU}, nil
-				},
+				req.SendEmail,
+				mail.EmailOutboxTopic,
+				outboxPayload,
+				op.CorrelationID,
+				5,
 			)
 		})
 		if execErr != nil {
+			httpadapter.WriteRetryAfterHeaders(w.Header(), execErr)
 			writeArgusError(w, r, execErr)
 			return
 		}
-		writeJSON(w, r, http.StatusCreated, out)
+		writeRawJSON(w, r, http.StatusCreated, []byte(rawResp))
 	})
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))

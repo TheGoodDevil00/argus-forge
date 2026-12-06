@@ -510,20 +510,44 @@ func (r *OutboxRelay) ProcessOnce(ctx context.Context) (int, error) {
 		close(outCh)
 	}()
 
+	maxFlush := r.handlerConcurrency
+	if maxFlush < 32 {
+		maxFlush = 32
+	}
+	if maxFlush > len(claimed) {
+		maxFlush = len(claimed)
+	}
+
+	var batch []outboxOutcome
 	for first := range outCh {
-		batch := []outboxOutcome{first}
-		for {
+		if len(claimed) == 1 {
+			if finErr := r.finalizeBatch(context.Background(), []outboxOutcome{first}); finErr != nil {
+				if r.logger != nil {
+					r.logger.Error(ctx, "Failed to finalize outbox batch", map[string]any{"count": 1}, finErr)
+				}
+			}
+			continue
+		}
+		batch = append(batch[:0], first)
+		coalesceTimer := time.NewTimer(5 * time.Millisecond)
+	collect:
+		for len(batch) < maxFlush {
 			select {
 			case more, ok := <-outCh:
 				if !ok {
-					goto flush
+					break collect
 				}
 				batch = append(batch, more)
-			default:
-				goto flush
+			case <-coalesceTimer.C:
+				break collect
 			}
 		}
-	flush:
+		if !coalesceTimer.Stop() {
+			select {
+			case <-coalesceTimer.C:
+			default:
+			}
+		}
 		if finErr := r.finalizeBatch(context.Background(), batch); finErr != nil {
 			if r.logger != nil {
 				r.logger.Error(ctx, "Failed to finalize outbox batch", map[string]any{"count": len(batch)}, finErr)

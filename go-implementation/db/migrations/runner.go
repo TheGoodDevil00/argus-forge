@@ -130,3 +130,211 @@ func EnsureCanonicalSchema(ctx context.Context, engine *db.DatabaseEngine) error
 	})
 	return err
 }
+
+// OrderProceduresDDL contains idempotent PL/pgSQL procedures for single-round-trip and batched idempotent orders.
+var OrderProceduresDDL = []string{
+	`CREATE OR REPLACE FUNCTION argus_create_order_idempotent(
+    p_table_name     TEXT,
+    p_idem_key       TEXT,
+    p_request_hash   TEXT,
+    p_sku            TEXT,
+    p_ttl_seconds    DOUBLE PRECISION,
+    p_send_email     BOOLEAN,
+    p_outbox_topic   TEXT,
+    p_outbox_payload TEXT,
+    p_correlation_id TEXT,
+    p_max_attempts   INTEGER
+) RETURNS TABLE (
+    outcome       TEXT,
+    order_id      BIGINT,
+    response_json TEXT
+) LANGUAGE plpgsql AS $$
+DECLARE
+    v_now          TIMESTAMPTZ := clock_timestamp();
+    v_expires      TIMESTAMPTZ := v_now + make_interval(secs => p_ttl_seconds);
+    v_existing     RECORD;
+    v_order_id     BIGINT;
+    v_resp_json    TEXT;
+    v_payload_json TEXT;
+BEGIN
+    IF p_table_name NOT IN ('hetzner_bench_orders', 'example_http_orders') THEN
+        RAISE EXCEPTION 'Unsupported orders table: %', p_table_name;
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtextextended(p_idem_key, 0));
+
+    SELECT k.request_hash, k.status, k.response_json, k.expires_at
+      INTO v_existing
+      FROM argus_idempotency_keys k
+     WHERE k.key = p_idem_key;
+
+    IF FOUND AND v_existing.expires_at > v_now THEN
+        IF v_existing.request_hash <> p_request_hash THEN
+            RETURN QUERY SELECT 'CONFLICT'::TEXT, 0::BIGINT, NULL::TEXT;
+            RETURN;
+        END IF;
+        IF v_existing.status = 'IN_PROGRESS' THEN
+            RETURN QUERY SELECT 'IN_PROGRESS'::TEXT, 0::BIGINT, NULL::TEXT;
+            RETURN;
+        END IF;
+        RETURN QUERY SELECT 'REPLAYED'::TEXT, 0::BIGINT, v_existing.response_json::TEXT;
+        RETURN;
+    END IF;
+
+    IF p_table_name = 'hetzner_bench_orders' THEN
+        INSERT INTO hetzner_bench_orders (sku) VALUES (p_sku) RETURNING id INTO v_order_id;
+    ELSE
+        INSERT INTO example_http_orders (sku) VALUES (p_sku) RETURNING id INTO v_order_id;
+    END IF;
+
+    v_resp_json := json_build_object('order_id', v_order_id, 'sku', p_sku)::TEXT;
+
+    INSERT INTO argus_idempotency_keys (key, request_hash, status, response_json, created_at, expires_at)
+    VALUES (p_idem_key, p_request_hash, 'COMPLETED', v_resp_json, v_now, v_expires)
+    ON CONFLICT (key) DO UPDATE
+       SET request_hash  = EXCLUDED.request_hash,
+           status        = 'COMPLETED',
+           response_json = EXCLUDED.response_json,
+           created_at    = EXCLUDED.created_at,
+           expires_at    = EXCLUDED.expires_at
+     WHERE argus_idempotency_keys.expires_at <= v_now;
+
+    IF NOT FOUND THEN
+        RAISE SQLSTATE '40001' USING MESSAGE = 'idempotency concurrent 2-phase race';
+    END IF;
+
+    IF p_send_email THEN
+        v_payload_json := replace(p_outbox_payload, '__ORDER_ID__', v_order_id::TEXT);
+        INSERT INTO argus_outbox_events (
+            topic, payload_json, correlation_id, status, attempts, max_attempts,
+            available_at, lease_until, claim_version, last_error, created_at, sent_at
+        ) VALUES (
+            p_outbox_topic, v_payload_json, NULLIF(p_correlation_id, ''), 'PENDING', 0, p_max_attempts,
+            v_now, NULL, 0, NULL, v_now, NULL
+        );
+    END IF;
+
+    RETURN QUERY SELECT 'CREATED'::TEXT, v_order_id, v_resp_json;
+END;
+$$;`,
+	`CREATE OR REPLACE FUNCTION argus_create_orders_batch(
+    p_table_name      TEXT,
+    p_keys            TEXT[],
+    p_hashes          TEXT[],
+    p_skus            TEXT[],
+    p_ttl_seconds     DOUBLE PRECISION,
+    p_send_emails     BOOLEAN[],
+    p_outbox_topic    TEXT,
+    p_outbox_payloads TEXT[],
+    p_corr_ids        TEXT[],
+    p_max_attempts    INTEGER
+) RETURNS TABLE (
+    idx           INTEGER,
+    outcome       TEXT,
+    order_id      BIGINT,
+    response_json TEXT
+) LANGUAGE plpgsql AS $$
+DECLARE
+    v_now      TIMESTAMPTZ := clock_timestamp();
+    v_expires  TIMESTAMPTZ := v_now + make_interval(secs => p_ttl_seconds);
+    v_n        INTEGER := COALESCE(array_length(p_keys, 1), 0);
+    v_lock_key BIGINT;
+    v_order_id BIGINT;
+    v_resp     TEXT;
+    v_existing RECORD;
+    i          INTEGER;
+BEGIN
+    IF v_n = 0 THEN
+        RETURN;
+    END IF;
+    IF p_table_name NOT IN ('hetzner_bench_orders', 'example_http_orders') THEN
+        RAISE EXCEPTION 'Unsupported orders table: %', p_table_name;
+    END IF;
+
+    FOR v_lock_key IN
+        SELECT DISTINCT hashtextextended(k, 0) AS lk
+        FROM unnest(p_keys) AS k
+        ORDER BY lk ASC
+    LOOP
+        PERFORM pg_advisory_xact_lock(v_lock_key);
+    END LOOP;
+
+    FOR i IN 1..v_n LOOP
+        SELECT k.request_hash, k.status, k.response_json, k.expires_at
+          INTO v_existing
+          FROM argus_idempotency_keys k
+         WHERE k.key = p_keys[i];
+
+        IF FOUND AND v_existing.expires_at > v_now THEN
+            IF v_existing.request_hash <> p_hashes[i] THEN
+                idx := i; outcome := 'CONFLICT'; order_id := 0; response_json := NULL;
+                RETURN NEXT;
+                CONTINUE;
+            END IF;
+            IF v_existing.status = 'IN_PROGRESS' THEN
+                idx := i; outcome := 'IN_PROGRESS'; order_id := 0; response_json := NULL;
+                RETURN NEXT;
+                CONTINUE;
+            END IF;
+            idx := i; outcome := 'REPLAYED'; order_id := 0; response_json := v_existing.response_json::TEXT;
+            RETURN NEXT;
+            CONTINUE;
+        END IF;
+
+        IF p_table_name = 'hetzner_bench_orders' THEN
+            INSERT INTO hetzner_bench_orders (sku) VALUES (p_skus[i]) RETURNING id INTO v_order_id;
+        ELSE
+            INSERT INTO example_http_orders (sku) VALUES (p_skus[i]) RETURNING id INTO v_order_id;
+        END IF;
+
+        v_resp := json_build_object('order_id', v_order_id, 'sku', p_skus[i])::TEXT;
+
+        INSERT INTO argus_idempotency_keys (key, request_hash, status, response_json, created_at, expires_at)
+        VALUES (p_keys[i], p_hashes[i], 'COMPLETED', v_resp, v_now, v_expires)
+        ON CONFLICT (key) DO UPDATE
+           SET request_hash  = EXCLUDED.request_hash,
+               status        = 'COMPLETED',
+               response_json = EXCLUDED.response_json,
+               created_at    = EXCLUDED.created_at,
+               expires_at    = EXCLUDED.expires_at
+         WHERE argus_idempotency_keys.expires_at <= v_now;
+
+        IF NOT FOUND THEN
+            RAISE SQLSTATE '40001' USING MESSAGE = 'idempotency concurrent 2-phase race';
+        END IF;
+
+        IF p_send_emails[i] THEN
+            INSERT INTO argus_outbox_events (
+                topic, payload_json, correlation_id, status, attempts, max_attempts,
+                available_at, lease_until, claim_version, last_error, created_at, sent_at
+            ) VALUES (
+                p_outbox_topic,
+                replace(p_outbox_payloads[i], '__ORDER_ID__', v_order_id::TEXT),
+                NULLIF(p_corr_ids[i], ''),
+                'PENDING', 0, p_max_attempts,
+                v_now, NULL, 0, NULL, v_now, NULL
+            );
+        END IF;
+
+        idx := i; outcome := 'CREATED'; order_id := v_order_id; response_json := v_resp;
+        RETURN NEXT;
+    END LOOP;
+END;
+$$;`,
+}
+
+// EnsureOrderProcedures installs single-round-trip and batched idempotent order procedures under an advisory xact lock.
+func EnsureOrderProcedures(ctx context.Context, engine *db.DatabaseEngine) error {
+	_, err := db.SessionScope(ctx, engine, db.SessionOptions{}, func(c context.Context, tx pgx.Tx) (struct{}, error) {
+		if err := db.AcquireAdvisoryXactLock(c, tx, "argus:go:order-procedures"); err != nil {
+			return struct{}{}, err
+		}
+		for _, stmt := range OrderProceduresDDL {
+			if _, execErr := tx.Exec(c, stmt); execErr != nil {
+				return struct{}{}, execErr
+			}
+		}
+		return struct{}{}, nil
+	})
+	return err
+}

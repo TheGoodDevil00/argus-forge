@@ -15,6 +15,7 @@ import (
 
 	"github.com/TheGoodDevil00/argus-forge/go/core"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // PgIdempotencyRecord aliases core.IdempotencyRecord so PostgresIdempotencyStore satisfies core/concurrency.IdempotencyStore.
@@ -511,6 +512,158 @@ func (s *PostgresIdempotencyStore) CleanupExpired(ctx context.Context, batchSize
 	})
 }
 
+type pipelinedTx struct {
+	conn *pgx.Conn
+}
+
+func (p *pipelinedTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	return p.conn.Begin(ctx)
+}
+
+func (p *pipelinedTx) Commit(_ context.Context) error {
+	return nil
+}
+
+func (p *pipelinedTx) Rollback(_ context.Context) error {
+	return nil
+}
+
+func (p *pipelinedTx) CopyFrom(ctx context.Context, tableName pgx.Identifier, columnNames []string, rowSrc pgx.CopyFromSource) (int64, error) {
+	return p.conn.CopyFrom(ctx, tableName, columnNames, rowSrc)
+}
+
+func (p *pipelinedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	return p.conn.SendBatch(ctx, b)
+}
+
+func (p *pipelinedTx) LargeObjects() pgx.LargeObjects {
+	return pgx.LargeObjects{}
+}
+
+func (p *pipelinedTx) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {
+	return p.conn.Prepare(ctx, name, sql)
+}
+
+func (p *pipelinedTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	return p.conn.Exec(ctx, sql, arguments...)
+}
+
+func (p *pipelinedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return p.conn.Query(ctx, sql, args...)
+}
+
+func (p *pipelinedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return p.conn.QueryRow(ctx, sql, args...)
+}
+
+func (p *pipelinedTx) Conn() *pgx.Conn {
+	return p.conn
+}
+
+func beginSQLForIsolation(isolation IsolationLevel) (string, error) {
+	switch isolation {
+	case "":
+		return "BEGIN", nil
+	case IsolationReadCommitted:
+		return "BEGIN ISOLATION LEVEL READ COMMITTED", nil
+	case IsolationRepeatableRead:
+		return "BEGIN ISOLATION LEVEL REPEATABLE READ", nil
+	case IsolationSerializable:
+		return "BEGIN ISOLATION LEVEL SERIALIZABLE", nil
+	default:
+		return "", core.ConfigurationError(fmt.Sprintf("Unsupported isolation level: %q", isolation), map[string]any{
+			"isolation_level": string(isolation),
+		})
+	}
+}
+
+func acquireInConnPipelined(
+	ctx context.Context,
+	conn *pgx.Conn,
+	beginSQL, timeoutSQL, key, requestHash string,
+	now, expiresAt *time.Time,
+	ttlSeconds float64,
+	canReselect bool,
+) (*PgAcquireOutcome, bool, error) {
+	querySQL := acquireOrGetIdempotencySQL
+	var queryArgs []any
+	if now == nil || expiresAt == nil {
+		querySQL = acquireOrGetIdempotencyDBClockSQL
+		queryArgs = []any{key, requestHash, ttlSeconds}
+	} else {
+		queryArgs = []any{key, requestHash, *now, *expiresAt}
+	}
+
+	var batch pgx.Batch
+	batch.Queue(beginSQL)
+	hasTimeout := timeoutSQL != ""
+	if hasTimeout {
+		batch.Queue(timeoutSQL)
+	}
+	batch.Queue(querySQL, queryArgs...)
+
+	br := conn.SendBatch(ctx, &batch)
+	if _, bErr := br.Exec(); bErr != nil {
+		_ = br.Close()
+		return nil, false, bErr
+	}
+	// BEGIN succeeded, so connection is now inside an open transaction.
+	if hasTimeout {
+		if _, tErr := br.Exec(); tErr != nil {
+			_ = br.Close()
+			return nil, true, tErr
+		}
+	}
+
+	var acquired bool
+	var rec PgIdempotencyRecord
+	var statusStr string
+	err := br.QueryRow().Scan(
+		&acquired,
+		&rec.Key,
+		&rec.RequestHash,
+		&statusStr,
+		&rec.ResponseJSON,
+		&rec.CreatedAt,
+		&rec.ExpiresAt,
+	)
+	closeErr := br.Close()
+	if err == nil && closeErr != nil {
+		err = closeErr
+	}
+	if err == nil {
+		rec.Status = core.IdempotencyStatus(statusStr)
+		populateDecodedPayload(&rec)
+		return &PgAcquireOutcome{Acquired: acquired, Record: &rec}, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, true, err
+	}
+	if !canReselect {
+		return nil, true, nil
+	}
+
+	var fb PgIdempotencyRecord
+	var fbStatus string
+	fbErr := conn.QueryRow(ctx, selectIdempotencyKeySQL, key).Scan(
+		&fb.Key,
+		&fb.RequestHash,
+		&fbStatus,
+		&fb.ResponseJSON,
+		&fb.CreatedAt,
+		&fb.ExpiresAt,
+	)
+	if fbErr == nil {
+		fb.Status = core.IdempotencyStatus(fbStatus)
+		populateDecodedPayload(&fb)
+		return &PgAcquireOutcome{Acquired: false, Record: &fb}, true, nil
+	}
+	if errors.Is(fbErr, pgx.ErrNoRows) {
+		return nil, true, nil
+	}
+	return nil, true, fbErr
+}
+
 // ExecuteIdempotentTx runs DB-only mutations + outbox writes in a single atomic transaction guarded by Postgres idempotency.
 func ExecuteIdempotentTx[T any](
 	ctx context.Context,
@@ -524,6 +677,12 @@ func ExecuteIdempotentTx[T any](
 	fn func(context.Context, pgx.Tx) (T, error),
 ) (T, error) {
 	var zero T
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if engine == nil || engine.Pool() == nil {
+		return zero, core.ConfigurationError("DatabaseEngine is not started", nil)
+	}
 	if key == "" {
 		return zero, core.ConfigurationError("Idempotency key must be non-empty", nil)
 	}
@@ -531,6 +690,10 @@ func ExecuteIdempotentTx[T any](
 		return zero, core.ConfigurationError("ttl_seconds must be a finite number > 0", map[string]any{
 			"ttl_seconds": ttlSeconds,
 		})
+	}
+	beginSQL, isoErr := beginSQLForIsolation(isolation)
+	if isoErr != nil {
+		return zero, isoErr
 	}
 	useDBClk := clock == nil
 	if clock == nil {
@@ -545,11 +708,8 @@ func ExecuteIdempotentTx[T any](
 		return zero, err
 	}
 	canReselect := isolation == "" || isolation == IsolationReadCommitted
-
-	type txResult struct {
-		done  bool
-		value T
-	}
+	timeoutSQL := engine.PgBouncerTimeoutSQL()
+	acquireTimeout := engine.AcquireTimeout()
 
 	for range 5 {
 		var nowPtr, expPtr *time.Time
@@ -560,65 +720,124 @@ func ExecuteIdempotentTx[T any](
 			expPtr = &exp
 		}
 
-		res, txErr := sessionScopeWithTimeoutMode(ctx, engine, SessionOptions{IsolationLevel: isolation}, false, func(c context.Context, tx pgx.Tx) (txResult, error) {
-			outcome, acqErr := acquireInTx(c, tx, engine.PgBouncerTimeoutSQL(), key, reqHash, nowPtr, expPtr, ttlSeconds, canReselect)
-			if acqErr != nil {
-				return txResult{}, acqErr
+		acqCtx := ctx
+		var acqCancel context.CancelFunc
+		if acquireTimeout > 0 {
+			acqCtx, acqCancel = context.WithTimeout(ctx, acquireTimeout)
+		}
+		poolConn, acqErr := engine.Pool().Acquire(acqCtx)
+		if acqCancel != nil {
+			acqCancel()
+		}
+		if acqErr != nil {
+			return zero, acqErr
+		}
+
+		var done bool
+		var val T
+		var attemptErr error
+		func() {
+			rawConn := poolConn.Conn()
+			inTx := false
+			committed := false
+			defer func() {
+				if inTx && !committed {
+					if _, rbErr := rawConn.Exec(context.Background(), "ROLLBACK"); rbErr != nil {
+						_ = rawConn.Close(context.Background())
+					}
+				}
+				poolConn.Release()
+			}()
+
+			outcome, txOpened, pipeErr := acquireInConnPipelined(
+				ctx, rawConn, beginSQL, timeoutSQL, key, reqHash, nowPtr, expPtr, ttlSeconds, canReselect,
+			)
+			inTx = txOpened
+			if pipeErr != nil {
+				attemptErr = pipeErr
+				return
 			}
 			if outcome == nil {
-				return txResult{done: false}, nil
+				return
 			}
 			if !outcome.Acquired {
 				if outcome.Record.RequestHash != reqHash {
 					metrics.Increment("idempotency_conflict_total", 1, nil)
-					return txResult{}, core.IdempotencyConflictError(
+					attemptErr = core.IdempotencyConflictError(
 						fmt.Sprintf("Idempotency key %q already used with a different payload", key),
 						map[string]any{"key": key},
 					)
+					return
 				}
 				if outcome.Record.Status == core.IdempotencyInProgress {
-					return txResult{}, core.ConflictError(
+					attemptErr = core.ConflictError(
 						fmt.Sprintf("Request for idempotency key %q is still in progress", key),
 						map[string]any{"key": key},
 					)
+					return
 				}
 				var replayed T
 				if outcome.Record.ResponseJSON != nil {
 					if unmErr := json.Unmarshal([]byte(*outcome.Record.ResponseJSON), &replayed); unmErr != nil {
-						return txResult{}, core.ConfigurationError("Failed to decode stored idempotency response", map[string]any{
+						attemptErr = core.ConfigurationError("Failed to decode stored idempotency response", map[string]any{
 							"error": unmErr.Error(),
 						})
+						return
 					}
 				}
 				metrics.Increment("idempotency_replayed_total", 1, nil)
-				return txResult{done: true, value: replayed}, nil
+				val = replayed
+				done = true
+				return
 			}
 
-			val, fnErr := fn(c, tx)
+			outVal, fnErr := fn(ctx, &pipelinedTx{conn: rawConn})
 			if fnErr != nil {
-				return txResult{}, fnErr
+				attemptErr = fnErr
+				return
 			}
-			encoded, serErr := serializeResponseJSON(val)
+			encoded, serErr := serializeResponseJSON(outVal)
 			if serErr != nil {
-				return txResult{}, serErr
+				attemptErr = serErr
+				return
 			}
-			if _, updErr := tx.Exec(
-				c,
+
+			var commitBatch pgx.Batch
+			commitBatch.Queue(
 				"UPDATE argus_idempotency_keys SET status = 'COMPLETED', response_json = $1 WHERE key = $2 AND request_hash = $3 AND status = 'IN_PROGRESS'",
 				encoded,
 				key,
 				reqHash,
-			); updErr != nil {
-				return txResult{}, updErr
+			)
+			commitBatch.Queue("COMMIT")
+			br := rawConn.SendBatch(ctx, &commitBatch)
+			_, updErr := br.Exec()
+			_, comErr := br.Exec()
+			closeErr := br.Close()
+			if updErr != nil {
+				attemptErr = updErr
+				return
 			}
+			if comErr != nil {
+				attemptErr = comErr
+				return
+			}
+			if closeErr != nil {
+				attemptErr = closeErr
+				return
+			}
+			inTx = false
+			committed = true
 			metrics.Increment("idempotency_executed_total", 1, nil)
-			return txResult{done: true, value: val}, nil
-		})
-		if txErr != nil {
-			return zero, txErr
+			val = outVal
+			done = true
+		}()
+
+		if attemptErr != nil {
+			return zero, attemptErr
 		}
-		if res.done {
-			return res.value, nil
+		if done {
+			return val, nil
 		}
 	}
 
