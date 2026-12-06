@@ -3,6 +3,44 @@ services:
     cpuset: "0,1"
     cpus: 2.0
     mem_limit: 2560m
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - effective_cache_size=1536MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - wal_buffers=16MB
+      - -c
+      - max_wal_size=4GB
+      - -c
+      - min_wal_size=1GB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - wal_compression=pglz
+      - -c
+      - synchronous_commit=on
+      - -c
+      - fsync=on
+      - -c
+      - commit_delay=1000
+      - -c
+      - commit_siblings=5
+      - -c
+      - max_connections=200
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - autovacuum_vacuum_scale_factor=0.05
+      - -c
+      - autovacuum_analyze_scale_factor=0.02
 
   pgbouncer:
     cpuset: "0,1"
@@ -10,8 +48,16 @@ services:
     mem_limit: 256m
     environment:
       ADMIN_USERS: "postgres,argus"
+      MAX_CLIENT_CONN: 400
+      DEFAULT_POOL_SIZE: 32
+      RESERVE_POOL_SIZE: 10
+      RESERVE_POOL_TIMEOUT: 2
+      MAX_PREPARED_STATEMENTS: 200
+      SERVER_FAST_CLOSE: 0
 
   mailpit:
     cpuset: "0,1"
     cpus: 2.0
     mem_limit: 256m
+    environment:
+      MP_MAX_MESSAGES: 2000

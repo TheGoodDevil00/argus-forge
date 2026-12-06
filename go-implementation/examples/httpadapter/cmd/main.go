@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -14,17 +16,53 @@ import (
 	"github.com/TheGoodDevil00/argus-forge/go/examples/httpadapter"
 )
 
+func envIntOrDefault(key string, fallback int) int {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			return v
+		}
+	}
+	return fallback
+}
+
+func envBoolOrDefault(key string, fallback bool) bool {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		switch strings.ToLower(raw) {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
+		}
+	}
+	return fallback
+}
+
 func main() {
 	dsn := os.Getenv("ARGUS_DB_DSN")
 	if dsn == "" {
 		dsn = "postgresql://argus:argus@localhost:5432/argus_forge"
 	}
-	pgbouncer := os.Getenv("ARGUS_PGBOUNCER") == "1"
+	pgbouncer := envBoolOrDefault("ARGUS_PGBOUNCER", false) || envBoolOrDefault("ARGUS_DB_PGBOUNCER_TRANSACTION_MODE", false)
 	settings := db.DefaultDatabaseSettings(core.NewSecretStr(dsn))
 	settings.PgBouncerTransactionMode = pgbouncer
 	if pgbouncer {
 		useNull := false
 		settings.UseNullPool = &useNull
+	}
+	settings.PgBouncerPreparedStatements = envBoolOrDefault("ARGUS_DB_PGBOUNCER_PREPARED_STATEMENTS", settings.PgBouncerPreparedStatements)
+	if v := envIntOrDefault("ARGUS_DB_STATEMENT_TIMEOUT_MS", -1); v >= 0 {
+		settings.StatementTimeoutMS = v
+	}
+	if v := envIntOrDefault("ARGUS_DB_LOCK_TIMEOUT_MS", -1); v >= 0 {
+		settings.LockTimeoutMS = v
+	}
+	if v := envIntOrDefault("ARGUS_POOL_SIZE", envIntOrDefault("ARGUS_DB_POOL_SIZE", -1)); v >= 1 {
+		settings.PoolSize = v
+		minConns := v
+		settings.MinConns = &minConns
+	}
+	if v := envIntOrDefault("ARGUS_MAX_OVERFLOW", envIntOrDefault("ARGUS_DB_MAX_OVERFLOW", -1)); v >= 0 {
+		settings.MaxOverflow = v
 	}
 
 	engine, err := db.NewDatabaseEngine(settings, "postgres", nil, nil, nil)

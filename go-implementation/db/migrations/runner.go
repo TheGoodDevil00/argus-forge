@@ -118,6 +118,14 @@ func EnsureCanonicalSchema(ctx context.Context, engine *db.DatabaseEngine) error
 				return struct{}{}, execErr
 			}
 		}
+		for _, tuneStmt := range []string{
+			`ALTER TABLE argus_idempotency_keys SET (fillfactor = 80)`,
+			`ALTER TABLE argus_outbox_events SET (fillfactor = 70)`,
+		} {
+			if _, execErr := tx.Exec(c, tuneStmt); execErr != nil {
+				return struct{}{}, execErr
+			}
+		}
 		return struct{}{}, nil
 	})
 	return err
