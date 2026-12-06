@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/TheGoodDevil00/argus-forge/go/core"
 	"github.com/TheGoodDevil00/argus-forge/go/db"
@@ -20,7 +22,32 @@ import (
 const (
 	maxHTTPBodyBytes = 1 << 20
 	gzipMinBytes     = 1024
+	healthCacheTTL   = 250 * time.Millisecond
 )
+
+var (
+	hdrContentTypeJSON   = []string{"application/json"}
+	hdrCacheControlNoStr = []string{"no-store"}
+	hdrContentEncGzip    = []string{"gzip"}
+	hdrVaryAcceptEnc     = []string{"Accept-Encoding"}
+
+	httpBodyBufPool = sync.Pool{
+		New: func() any {
+			return bytes.NewBuffer(make([]byte, 0, 512))
+		},
+	}
+	gzipWriterPool = sync.Pool{
+		New: func() any {
+			return gzip.NewWriter(io.Discard)
+		},
+	}
+)
+
+type healthSnapshot struct {
+	status    int
+	rawJSON   []byte
+	expiresAt time.Time
+}
 
 // OrdersApp mirrors python/examples/05_http_asgi_adapter.py as an idiomatic net/http service adapter.
 type OrdersApp struct {
@@ -28,6 +55,9 @@ type OrdersApp struct {
 	outbox    *db.OutboxWriter
 	lifecycle *core.LifecycleManager
 	mux       *http.ServeMux
+
+	healthMu    sync.Mutex
+	healthCache healthSnapshot
 }
 
 // NewOrdersApp initializes OrdersApp and registers DatabaseEngine in LifecycleManager.
@@ -96,6 +126,18 @@ func (a *OrdersApp) Handler() http.Handler {
 }
 
 func (a *OrdersApp) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	fresh := r.URL != nil && r.URL.Query().Get("fresh") == "1"
+	now := time.Now()
+	if !fresh {
+		a.healthMu.Lock()
+		cached := a.healthCache
+		a.healthMu.Unlock()
+		if len(cached.rawJSON) > 0 && now.Before(cached.expiresAt) {
+			writeRawJSON(w, r, cached.status, cached.rawJSON)
+			return
+		}
+	}
+
 	reports := a.lifecycle.HealthCheckAll(r.Context())
 	healthy := true
 	for _, rep := range reports {
@@ -108,7 +150,31 @@ func (a *OrdersApp) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if !healthy {
 		status = http.StatusServiceUnavailable
 	}
-	writeJSON(w, r, status, map[string]any{"healthy": healthy, "components": reports})
+
+	buf := httpBodyBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(map[string]any{"healthy": healthy, "components": reports})
+	raw := append([]byte(nil), bytes.TrimRight(buf.Bytes(), "\n")...)
+	if buf.Cap() <= 64*1024 {
+		httpBodyBufPool.Put(buf)
+	}
+
+	a.healthMu.Lock()
+	a.healthCache = healthSnapshot{
+		status:    status,
+		rawJSON:   raw,
+		expiresAt: time.Now().Add(healthCacheTTL),
+	}
+	a.healthMu.Unlock()
+
+	writeRawJSON(w, r, status, raw)
+}
+
+type createOrderBody struct {
+	SKU       *string `json:"sku"`
+	SendEmail *bool   `json:"send_email"`
 }
 
 func (a *OrdersApp) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
@@ -119,8 +185,13 @@ func (a *OrdersApp) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxHTTPBodyBytes)
-	bodyBytes, err := io.ReadAll(r.Body)
+	bodyBuf := httpBodyBufPool.Get().(*bytes.Buffer)
+	bodyBuf.Reset()
+	_, err := bodyBuf.ReadFrom(r.Body)
 	if err != nil {
+		if bodyBuf.Cap() <= 64*1024 {
+			httpBodyBufPool.Put(bodyBuf)
+		}
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			writeJSON(w, r, http.StatusRequestEntityTooLarge, map[string]any{"error": "Payload too large"})
@@ -129,22 +200,25 @@ func (a *OrdersApp) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Failed to read body"})
 		return
 	}
-
-	var payload map[string]any
-	if err := json.Unmarshal(bodyBytes, &payload); err != nil {
+	var req createOrderBody
+	unmErr := json.Unmarshal(bodyBuf.Bytes(), &req)
+	if bodyBuf.Cap() <= 64*1024 {
+		httpBodyBufPool.Put(bodyBuf)
+	}
+	if unmErr != nil {
 		writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Invalid JSON body"})
 		return
 	}
-	skuRaw, ok := payload["sku"]
-	if !ok {
+	if req.SKU == nil {
 		writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Missing sku"})
 		return
 	}
-	sku, ok := skuRaw.(string)
-	if !ok || sku == "" {
+	sku := *req.SKU
+	if sku == "" {
 		writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Invalid sku"})
 		return
 	}
+	payload := map[string]any{"sku": sku}
 
 	result, err := db.ExecuteIdempotentTx(
 		r.Context(),
@@ -182,27 +256,50 @@ func (a *OrdersApp) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, http.StatusCreated, result)
 }
 
+func writeRawJSON(w http.ResponseWriter, r *http.Request, status int, raw []byte) {
+	h := w.Header()
+	h["Content-Type"] = hdrContentTypeJSON
+	h["Cache-Control"] = hdrCacheControlNoStr
+	if len(raw) > gzipMinBytes && r != nil && strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+		gzBuf := httpBodyBufPool.Get().(*bytes.Buffer)
+		gzBuf.Reset()
+		gz := gzipWriterPool.Get().(*gzip.Writer)
+		gz.Reset(gzBuf)
+		if _, err := gz.Write(raw); err == nil {
+			if err := gz.Close(); err == nil {
+				h["Content-Encoding"] = hdrContentEncGzip
+				h["Vary"] = hdrVaryAcceptEnc
+				h.Set("Content-Length", strconv.Itoa(gzBuf.Len()))
+				w.WriteHeader(status)
+				_, _ = w.Write(gzBuf.Bytes())
+				gz.Reset(io.Discard)
+				gzipWriterPool.Put(gz)
+				if gzBuf.Cap() <= 64*1024 {
+					httpBodyBufPool.Put(gzBuf)
+				}
+				return
+			}
+		}
+		gz.Reset(io.Discard)
+		gzipWriterPool.Put(gz)
+		if gzBuf.Cap() <= 64*1024 {
+			httpBodyBufPool.Put(gzBuf)
+		}
+	}
+	h.Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
 func writeJSON(w http.ResponseWriter, r *http.Request, status int, payload any) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
+	buf := httpBodyBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := json.NewEncoder(buf)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(payload)
 	raw := bytes.TrimRight(buf.Bytes(), "\n")
-
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	if len(raw) > gzipMinBytes && r != nil && strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
-		var gzBuf bytes.Buffer
-		gz := gzip.NewWriter(&gzBuf)
-		if _, err := gz.Write(raw); err == nil {
-			if err := gz.Close(); err == nil {
-				raw = gzBuf.Bytes()
-				w.Header().Set("Content-Encoding", "gzip")
-				w.Header().Set("Vary", "Accept-Encoding")
-			}
-		}
+	writeRawJSON(w, r, status, raw)
+	if buf.Cap() <= 64*1024 {
+		httpBodyBufPool.Put(buf)
 	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
-	w.WriteHeader(status)
-	_, _ = w.Write(raw)
 }

@@ -537,24 +537,69 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 	fromAddr, _ := mail.NewEmailAddress("noreply@argus-forge.local", nil)
 	toAddr, _ := mail.NewEmailAddress("bench@example.com", nil)
 
-	writeJSON := func(w http.ResponseWriter, r *http.Request, status int, payload any) {
-		raw, _ := json.Marshal(payload)
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
+	var (
+		hdrContentTypeJSON   = []string{"application/json"}
+		hdrCacheControlNoStr = []string{"no-store"}
+		hdrContentEncGzip    = []string{"gzip"}
+		hdrVaryAcceptEnc     = []string{"Accept-Encoding"}
+		bodyBufPool          = sync.Pool{
+			New: func() any {
+				return bytes.NewBuffer(make([]byte, 0, 512))
+			},
+		}
+		gzipWriterPool = sync.Pool{
+			New: func() any {
+				return gzip.NewWriter(io.Discard)
+			},
+		}
+	)
+
+	writeRawJSON := func(w http.ResponseWriter, r *http.Request, status int, raw []byte) {
+		h := w.Header()
+		h["Content-Type"] = hdrContentTypeJSON
+		h["Cache-Control"] = hdrCacheControlNoStr
 		if len(raw) > 1024 && r != nil && strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
-			var gzBuf bytes.Buffer
-			gz := gzip.NewWriter(&gzBuf)
+			gzBuf := bodyBufPool.Get().(*bytes.Buffer)
+			gzBuf.Reset()
+			gz := gzipWriterPool.Get().(*gzip.Writer)
+			gz.Reset(gzBuf)
 			if _, err := gz.Write(raw); err == nil {
 				if err := gz.Close(); err == nil {
-					raw = gzBuf.Bytes()
-					w.Header().Set("Content-Encoding", "gzip")
-					w.Header().Set("Vary", "Accept-Encoding")
+					h["Content-Encoding"] = hdrContentEncGzip
+					h["Vary"] = hdrVaryAcceptEnc
+					h.Set("Content-Length", strconv.Itoa(gzBuf.Len()))
+					w.WriteHeader(status)
+					_, _ = w.Write(gzBuf.Bytes())
+					gz.Reset(io.Discard)
+					gzipWriterPool.Put(gz)
+					if gzBuf.Cap() <= 64*1024 {
+						bodyBufPool.Put(gzBuf)
+					}
+					return
 				}
 			}
+			gz.Reset(io.Discard)
+			gzipWriterPool.Put(gz)
+			if gzBuf.Cap() <= 64*1024 {
+				bodyBufPool.Put(gzBuf)
+			}
 		}
-		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+		h.Set("Content-Length", strconv.Itoa(len(raw)))
 		w.WriteHeader(status)
 		_, _ = w.Write(raw)
+	}
+
+	writeJSON := func(w http.ResponseWriter, r *http.Request, status int, payload any) {
+		buf := bodyBufPool.Get().(*bytes.Buffer)
+		buf.Reset()
+		enc := json.NewEncoder(buf)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(payload)
+		raw := bytes.TrimRight(buf.Bytes(), "\n")
+		writeRawJSON(w, r, status, raw)
+		if buf.Cap() <= 64*1024 {
+			bodyBufPool.Put(buf)
+		}
 	}
 
 	writeArgusError := func(w http.ResponseWriter, r *http.Request, err error) {
@@ -573,35 +618,44 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, r, http.StatusOK, map[string]any{"healthy": true})
+		writeRawJSON(w, r, http.StatusOK, []byte(`{"healthy":true}`))
 	})
 	mux.HandleFunc("POST /admin/reset", func(w http.ResponseWriter, r *http.Request) {
 		if err := truncateTables(r.Context()); err != nil {
 			writeJSON(w, r, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(w, r, http.StatusOK, map[string]any{"ok": true})
+		writeRawJSON(w, r, http.StatusOK, []byte(`{"ok":true}`))
 	})
 	mux.HandleFunc("POST /orders", func(w http.ResponseWriter, r *http.Request) {
 		idemKey := r.Header.Get("Idempotency-Key")
 		if idemKey == "" {
-			writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Missing Idempotency-Key header"})
+			writeRawJSON(w, r, http.StatusBadRequest, []byte(`{"error":"Missing Idempotency-Key header"}`))
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		bodyBytes, err := io.ReadAll(r.Body)
+		bodyBuf := bodyBufPool.Get().(*bytes.Buffer)
+		bodyBuf.Reset()
+		_, err := bodyBuf.ReadFrom(r.Body)
 		if err != nil {
+			if bodyBuf.Cap() <= 64*1024 {
+				bodyBufPool.Put(bodyBuf)
+			}
 			var maxErr *http.MaxBytesError
 			if errors.As(err, &maxErr) {
-				writeJSON(w, r, http.StatusRequestEntityTooLarge, map[string]any{"error": "Payload too large"})
+				writeRawJSON(w, r, http.StatusRequestEntityTooLarge, []byte(`{"error":"Payload too large"}`))
 				return
 			}
-			writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Failed to read body"})
+			writeRawJSON(w, r, http.StatusBadRequest, []byte(`{"error":"Failed to read body"}`))
 			return
 		}
 		var req orderReq
-		if err := json.Unmarshal(bodyBytes, &req); err != nil || req.SKU == "" {
-			writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "Invalid JSON body or missing sku"})
+		unmErr := json.Unmarshal(bodyBuf.Bytes(), &req)
+		if bodyBuf.Cap() <= 64*1024 {
+			bodyBufPool.Put(bodyBuf)
+		}
+		if unmErr != nil || req.SKU == "" {
+			writeRawJSON(w, r, http.StatusBadRequest, []byte(`{"error":"Invalid JSON body or missing sku"}`))
 			return
 		}
 

@@ -2,39 +2,136 @@ package core
 
 import (
 	"context"
-	"crypto/rand"
+	crand "crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"math"
+	mrand "math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
+var uuidChaChaPool = sync.Pool{
+	New: func() any {
+		var seed [32]byte
+		_, _ = crand.Read(seed[:])
+		return mrand.NewChaCha8(seed)
+	},
+}
+
 func newUUIDHex() string {
+	rng := uuidChaChaPool.Get().(*mrand.ChaCha8)
 	var b [16]byte
-	_, _ = rand.Read(b[:])
+	binary.LittleEndian.PutUint64(b[:8], rng.Uint64())
+	binary.LittleEndian.PutUint64(b[8:], rng.Uint64())
+	uuidChaChaPool.Put(rng)
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
-	return hex.EncodeToString(b[:])
+	var dst [32]byte
+	hex.Encode(dst[:], b[:])
+	return string(dst[:])
+}
+
+var closedSignalCh = func() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
+
+type cancelCallback struct {
+	id uint64
+	fn context.CancelFunc
 }
 
 type cancelSignal struct {
-	once     sync.Once
-	ctx      context.Context
-	cancelFn context.CancelFunc
 	canceled atomic.Bool
+	mu       sync.Mutex
+	done     chan struct{}
+	nextID   uint64
+	cbs      []cancelCallback
 }
 
 func newCancelSignal() *cancelSignal {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &cancelSignal{ctx: ctx, cancelFn: cancel}
+	return &cancelSignal{}
 }
 
 func (s *cancelSignal) cancel() {
-	s.once.Do(func() {
-		s.canceled.Store(true)
-		s.cancelFn()
-	})
+	if s.canceled.Load() {
+		return
+	}
+	s.mu.Lock()
+	if s.canceled.Swap(true) {
+		s.mu.Unlock()
+		return
+	}
+	done := s.done
+	if done != nil {
+		close(done)
+	}
+	cbs := s.cbs
+	s.cbs = nil
+	s.mu.Unlock()
+	for _, cb := range cbs {
+		if cb.fn != nil {
+			cb.fn()
+		}
+	}
+}
+
+func (s *cancelSignal) Done() <-chan struct{} {
+	if s.canceled.Load() {
+		return closedSignalCh
+	}
+	s.mu.Lock()
+	if s.canceled.Load() {
+		s.mu.Unlock()
+		return closedSignalCh
+	}
+	if s.done == nil {
+		s.done = make(chan struct{})
+	}
+	ch := s.done
+	s.mu.Unlock()
+	return ch
+}
+
+func (s *cancelSignal) register(fn context.CancelFunc) uint64 {
+	if fn == nil {
+		return 0
+	}
+	if s.canceled.Load() {
+		fn()
+		return 0
+	}
+	s.mu.Lock()
+	if s.canceled.Load() {
+		s.mu.Unlock()
+		fn()
+		return 0
+	}
+	s.nextID++
+	id := s.nextID
+	s.cbs = append(s.cbs, cancelCallback{id: id, fn: fn})
+	s.mu.Unlock()
+	return id
+}
+
+func (s *cancelSignal) unregister(id uint64) {
+	if id == 0 || s.canceled.Load() {
+		return
+	}
+	s.mu.Lock()
+	for i, cb := range s.cbs {
+		if cb.id == id {
+			last := len(s.cbs) - 1
+			s.cbs[i] = s.cbs[last]
+			s.cbs[last] = cancelCallback{}
+			s.cbs = s.cbs[:last]
+			break
+		}
+	}
+	s.mu.Unlock()
 }
 
 // OperationContext binds correlation ID, monotonic deadline, and cooperative cancellation.
@@ -135,7 +232,7 @@ func (c *OperationContext) Done() <-chan struct{} {
 	if c == nil || c.signal == nil {
 		return nil
 	}
-	return c.signal.ctx.Done()
+	return c.signal.Done()
 }
 
 // CheckActive returns OperationCanceledError or OperationTimeoutError if inactive.
@@ -197,9 +294,9 @@ func BindStdContext(parent context.Context, op *OperationContext, clock Clock) (
 	}
 
 	if op.signal != nil {
-		stop := context.AfterFunc(op.signal.ctx, cancel)
+		regID := op.signal.register(cancel)
 		return ctx, func() {
-			stop()
+			op.signal.unregister(regID)
 			cancel()
 		}
 	}

@@ -1,7 +1,11 @@
 package unit_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -298,5 +302,34 @@ func TestMailAttachmentStorageURIOffload(t *testing.T) {
 	}
 	if string(transport.SentMessages[0].Attachments[0].Content) != "%PDF-mock" {
 		t.Fatalf("expected resolved attachment bytes, got %q", string(transport.SentMessages[0].Attachments[0].Content))
+	}
+}
+
+func TestCanonicalRequestHashSKUParity(t *testing.T) {
+	samples := []string{
+		"plan-0",
+		"THS-1001",
+		`sku with "quotes" and \backslashes\`,
+		`<script>alert('xss') & "more"</script>`,
+		"café-espresso-☕-🚀",
+		"line1\nline2\ttab",
+	}
+	for _, sku := range samples {
+		fast := db.CanonicalRequestHashSKU(sku)
+		viaGeneric, err := db.CanonicalRequestHash(map[string]any{"sku": sku})
+		if err != nil {
+			t.Fatalf("CanonicalRequestHash failed for %q: %v", sku, err)
+		}
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(map[string]any{"sku": sku}); err != nil {
+			t.Fatalf("json encode failed: %v", err)
+		}
+		sum := sha256.Sum256(bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}))
+		refHex := hex.EncodeToString(sum[:])
+		if fast != refHex || viaGeneric != refHex {
+			t.Fatalf("hash mismatch for %q: fast=%s generic=%s ref=%s", sku, fast, viaGeneric, refHex)
+		}
 	}
 }

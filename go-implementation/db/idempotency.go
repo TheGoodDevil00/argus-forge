@@ -110,6 +110,11 @@ var dbJSONPool = sync.Pool{
 }
 
 func canonicalRequestHash(payload any) (string, error) {
+	if m, ok := payload.(map[string]any); ok && len(m) == 1 {
+		if sku, ok2 := m["sku"].(string); ok2 {
+			return CanonicalRequestHashSKU(sku), nil
+		}
+	}
 	if err := validateCanonicalJSON(payload); err != nil {
 		return "", err
 	}
@@ -128,7 +133,37 @@ func canonicalRequestHash(payload any) (string, error) {
 	if p.buf.Cap() <= 64*1024 {
 		dbJSONPool.Put(p)
 	}
-	return hex.EncodeToString(sum[:]), nil
+	var dst [64]byte
+	hex.Encode(dst[:], sum[:])
+	return string(dst[:]), nil
+}
+
+// CanonicalRequestHash validates and computes the canonical SHA-256 hex digest of payload.
+func CanonicalRequestHash(payload any) (string, error) {
+	return canonicalRequestHash(payload)
+}
+
+// CanonicalRequestHashSKU computes the canonical SHA-256 hex digest for {"sku": sku} without map or reflection allocations.
+func CanonicalRequestHashSKU(sku string) string {
+	p := dbJSONPool.Get().(*pooledDBJSON)
+	p.buf.Reset()
+	p.buf.WriteString(`{"sku":`)
+	_ = p.enc.Encode(sku)
+	// p.enc.Encode appends '\n'; overwrite it with '}'.
+	b := p.buf.Bytes()
+	if len(b) > 0 && b[len(b)-1] == '\n' {
+		b[len(b)-1] = '}'
+	} else {
+		p.buf.WriteByte('}')
+		b = p.buf.Bytes()
+	}
+	sum := sha256.Sum256(b)
+	if p.buf.Cap() <= 64*1024 {
+		dbJSONPool.Put(p)
+	}
+	var dst [64]byte
+	hex.Encode(dst[:], sum[:])
+	return string(dst[:])
 }
 
 func validateResponseFloats(v any) error {

@@ -4,7 +4,6 @@ import (
 	"container/list"
 	"context"
 	"fmt"
-	"hash/fnv"
 	"math"
 	"sync"
 
@@ -123,13 +122,24 @@ func NewTokenBucketRateLimiter(
 	}, nil
 }
 
+func fnv32aString(s string) uint32 {
+	const (
+		offset32 = 2166136261
+		prime32  = 16777619
+	)
+	var h uint32 = offset32
+	for i := 0; i < len(s); i++ {
+		h ^= uint32(s[i])
+		h *= prime32
+	}
+	return h
+}
+
 func (tb *TokenBucketRateLimiter) shardFor(key string) *rateShard {
 	if len(tb.shards) == 1 {
 		return &tb.shards[0]
 	}
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(key))
-	return &tb.shards[h.Sum32()%uint32(len(tb.shards))]
+	return &tb.shards[fnv32aString(key)%uint32(len(tb.shards))]
 }
 
 func (tb *TokenBucketRateLimiter) validateTokens(tokens float64) error {
@@ -165,7 +175,9 @@ func (tb *TokenBucketRateLimiter) refillLocked(s *rateShard, key string, now flo
 		s.buckets[key] = s.order.PushBack(entry)
 		return entry
 	}
-	s.order.MoveToBack(elem)
+	if elem != s.order.Back() {
+		s.order.MoveToBack(elem)
+	}
 	entry := elem.Value.(*bucketEntry)
 	elapsed := now - entry.lastRefill
 	if elapsed < 0 {
@@ -178,10 +190,10 @@ func (tb *TokenBucketRateLimiter) refillLocked(s *rateShard, key string, now flo
 	return entry
 }
 
-func (tb *TokenBucketRateLimiter) allowKey(key string, tokens float64) RateLimitDecision {
+func (tb *TokenBucketRateLimiter) allowKeyAt(key string, tokens, now float64) RateLimitDecision {
 	s := tb.shardFor(key)
 	s.mu.Lock()
-	bucket := tb.refillLocked(s, key, tb.clock.Monotonic())
+	bucket := tb.refillLocked(s, key, now)
 	if bucket.tokens+tokens*1e-9 >= tokens {
 		bucket.tokens = math.Max(0.0, bucket.tokens-tokens)
 		remaining := bucket.tokens
@@ -203,6 +215,10 @@ func (tb *TokenBucketRateLimiter) allowKey(key string, tokens float64) RateLimit
 		Remaining:         remaining,
 		RetryAfterSeconds: retryAfter,
 	}
+}
+
+func (tb *TokenBucketRateLimiter) allowKey(key string, tokens float64) RateLimitDecision {
+	return tb.allowKeyAt(key, tokens, tb.clock.Monotonic())
 }
 
 // Allow performs a non-blocking check-and-consume against key's token bucket.
@@ -252,19 +268,27 @@ func (tb *TokenBucketRateLimiter) Acquire(
 	}
 
 	for {
+		now := tb.clock.Monotonic()
 		if op != nil {
-			if err := op.CheckActive(tb.clock); err != nil {
-				return RateLimitDecision{}, err
+			if op.IsCanceled() {
+				return RateLimitDecision{}, core.OperationCanceledError("Operation was canceled", map[string]any{
+					"correlation_id": op.CorrelationID,
+				}, nil)
+			}
+			if op.DeadlineAt != nil && now >= *op.DeadlineAt {
+				return RateLimitDecision{}, core.OperationTimeoutError("Operation timed out", map[string]any{
+					"correlation_id": op.CorrelationID,
+				}, nil)
 			}
 		}
 		if err := ctx.Err(); err != nil {
 			return RateLimitDecision{}, core.OperationCanceledError("Operation canceled while acquiring rate limit", nil, err)
 		}
-
-		decision, err := tb.Allow(ctx, key, tokens)
-		if err != nil {
+		if err := tb.validateTokens(tokens); err != nil {
 			return RateLimitDecision{}, err
 		}
+
+		decision := tb.allowKeyAt(key, tokens, now)
 		if decision.Allowed {
 			return decision, nil
 		}
@@ -275,14 +299,18 @@ func (tb *TokenBucketRateLimiter) Acquire(
 				key,
 			)
 		}
-		if op != nil {
-			if rem := op.RemainingSeconds(tb.clock); rem != nil && decision.retryAfterExceeded(*rem) {
+		if op != nil && op.DeadlineAt != nil {
+			rem := *op.DeadlineAt - now
+			if rem < 0 {
+				rem = 0
+			}
+			if decision.retryAfterExceeded(rem) {
 				return RateLimitDecision{}, core.OperationTimeoutError(
 					"Operation Deadline too short to wait for rate-limit refill",
 					map[string]any{
 						"key":                 key,
 						"retry_after_seconds": decision.RetryAfterSeconds,
-						"remaining_seconds":   *rem,
+						"remaining_seconds":   rem,
 					},
 					nil,
 				)

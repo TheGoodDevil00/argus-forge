@@ -79,6 +79,16 @@ func (l *ConcurrencyLimiter) Available() int {
 // Acquire takes a bulkhead permit or fails fast with BackpressureError / OperationTimeoutError / OperationCanceledError.
 // Caller MUST invoke the returned release function when done.
 func (l *ConcurrencyLimiter) Acquire(ctx context.Context, op *core.OperationContext) (func(), error) {
+	if err := l.acquirePermit(ctx, op); err != nil {
+		return nil, err
+	}
+	var once sync.Once
+	return func() {
+		once.Do(l.releasePermit)
+	}, nil
+}
+
+func (l *ConcurrencyLimiter) acquirePermit(ctx context.Context, op *core.OperationContext) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -87,11 +97,11 @@ func (l *ConcurrencyLimiter) Acquire(ctx context.Context, op *core.OperationCont
 	}
 	if op != nil {
 		if err := op.CheckActive(l.clock); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, core.OperationCanceledError("Operation canceled before acquiring concurrency slot", map[string]any{
+		return core.OperationCanceledError("Operation canceled before acquiring concurrency slot", map[string]any{
 			"limiter": l.name,
 		}, err)
 	}
@@ -99,7 +109,8 @@ func (l *ConcurrencyLimiter) Acquire(ctx context.Context, op *core.OperationCont
 	// Fast path: non-blocking acquire when capacity is available.
 	select {
 	case l.sem <- struct{}{}:
-		return l.markAcquired(), nil
+		l.markAcquiredNoWrap()
+		return nil
 	default:
 	}
 
@@ -115,7 +126,7 @@ func (l *ConcurrencyLimiter) Acquire(ctx context.Context, op *core.OperationCont
 
 	if effectiveWait != nil && *effectiveWait <= 0 {
 		l.metrics.Increment("limiter_rejected_total", 1, l.tags)
-		return nil, core.BackpressureError(fmt.Sprintf("Concurrency limit reached for %q", l.name), map[string]any{
+		return core.BackpressureError(fmt.Sprintf("Concurrency limit reached for %q", l.name), map[string]any{
 			"limiter":         l.name,
 			"max_concurrency": l.maxConcurrency,
 		})
@@ -136,42 +147,41 @@ func (l *ConcurrencyLimiter) Acquire(ctx context.Context, op *core.OperationCont
 
 	select {
 	case l.sem <- struct{}{}:
-		return l.markAcquired(), nil
+		l.markAcquiredNoWrap()
+		return nil
 	case <-opDone:
-		return nil, core.OperationCanceledError("Operation canceled while waiting for concurrency slot", map[string]any{
+		return core.OperationCanceledError("Operation canceled while waiting for concurrency slot", map[string]any{
 			"limiter":        l.name,
 			"correlation_id": op.CorrelationID,
 		}, nil)
 	case <-ctx.Done():
-		return nil, core.OperationCanceledError("Operation canceled while waiting for concurrency slot", map[string]any{
+		return core.OperationCanceledError("Operation canceled while waiting for concurrency slot", map[string]any{
 			"limiter": l.name,
 		}, ctx.Err())
 	case <-timerCh:
 		l.metrics.Increment("limiter_rejected_total", 1, l.tags)
 		if op != nil && op.IsExpired(l.clock) {
-			return nil, core.OperationTimeoutError("Operation deadline expired while waiting for concurrency slot", map[string]any{
+			return core.OperationTimeoutError("Operation deadline expired while waiting for concurrency slot", map[string]any{
 				"limiter":        l.name,
 				"correlation_id": op.CorrelationID,
 			}, nil)
 		}
-		return nil, core.BackpressureError(fmt.Sprintf("Timed out waiting for concurrency slot on %q", l.name), map[string]any{
+		return core.BackpressureError(fmt.Sprintf("Timed out waiting for concurrency slot on %q", l.name), map[string]any{
 			"limiter":         l.name,
 			"max_concurrency": l.maxConcurrency,
 		})
 	}
 }
 
-func (l *ConcurrencyLimiter) markAcquired() func() {
+func (l *ConcurrencyLimiter) markAcquiredNoWrap() {
 	cur := l.inFlight.Add(1)
 	l.metrics.Gauge("limiter_in_flight", float64(cur), l.tags)
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			after := l.inFlight.Add(-1)
-			l.metrics.Gauge("limiter_in_flight", float64(after), l.tags)
-			<-l.sem
-		})
-	}
+}
+
+func (l *ConcurrencyLimiter) releasePermit() {
+	after := l.inFlight.Add(-1)
+	l.metrics.Gauge("limiter_in_flight", float64(after), l.tags)
+	<-l.sem
 }
 
 // Run executes fn inside a concurrency bulkhead permit.
@@ -182,14 +192,13 @@ func (l *ConcurrencyLimiter) Run(ctx context.Context, op *core.OperationContext,
 	return err
 }
 
-// RunLimited executes a typed fn inside a concurrency bulkhead permit.
+// RunLimited executes a typed fn inside a concurrency bulkhead permit without closure/Once overhead.
 func RunLimited[T any](ctx context.Context, l *ConcurrencyLimiter, op *core.OperationContext, fn func(context.Context) (T, error)) (T, error) {
 	var zero T
-	release, err := l.Acquire(ctx, op)
-	if err != nil {
+	if err := l.acquirePermit(ctx, op); err != nil {
 		return zero, err
 	}
-	defer release()
+	defer l.releasePermit()
 	return fn(ctx)
 }
 
