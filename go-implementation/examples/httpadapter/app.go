@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,33 +52,89 @@ type healthSnapshot struct {
 
 // OrdersApp mirrors python/examples/05_http_asgi_adapter.py as an idiomatic net/http service adapter.
 type OrdersApp struct {
-	db        *db.DatabaseEngine
-	outbox    *db.OutboxWriter
-	lifecycle *core.LifecycleManager
-	mux       *http.ServeMux
+	db          *db.DatabaseEngine
+	outbox      *db.OutboxWriter
+	batcher     *OrderBatcher
+	replayCache *ReplayCache
+	lifecycle   *core.LifecycleManager
+	mux         *http.ServeMux
 
 	healthMu    sync.Mutex
 	healthCache healthSnapshot
 }
 
-// NewOrdersApp initializes OrdersApp and registers DatabaseEngine in LifecycleManager.
+func envBoolDefault(key string, def bool) bool {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		switch strings.ToLower(raw) {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
+		}
+	}
+	return def
+}
+
+func envIntDefault(key string, def int) int {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			return v
+		}
+	}
+	return def
+}
+
+// NewOrdersApp initializes OrdersApp and registers DatabaseEngine (+ optional OrderBatcher) in LifecycleManager.
 func NewOrdersApp(engine *db.DatabaseEngine) (*OrdersApp, error) {
 	if engine == nil {
 		return nil, core.ConfigurationError("DatabaseEngine must be non-nil", nil)
 	}
-	lm, err := core.NewLifecycleManager([]core.Lifecycle{engine}, nil, nil)
+	components := []core.Lifecycle{engine}
+	var batcher *OrderBatcher
+	if envBoolDefault("ARGUS_BATCH_COALESCE", true) {
+		workers := envIntDefault("ARGUS_BATCH_WORKERS", 12)
+		maxBatch := envIntDefault("ARGUS_BATCH_MAX_SIZE", 32)
+		winUS := envIntDefault("ARGUS_BATCH_WINDOW_US", 1500)
+		var bErr error
+		batcher, bErr = NewOrderBatcher(engine, OrderBatcherConfig{
+			TableName:    "example_http_orders",
+			Workers:      workers,
+			MaxBatchSize: maxBatch,
+			BatchWindow:  time.Duration(winUS) * time.Microsecond,
+			OutboxTopic:  "order.created",
+			MaxAttempts:  5,
+		})
+		if bErr != nil {
+			return nil, bErr
+		}
+		components = append(components, batcher)
+	}
+	var rc *ReplayCache
+	if envBoolDefault("ARGUS_REPLAY_CACHE", true) {
+		rc = NewReplayCache(envIntDefault("ARGUS_REPLAY_CACHE_MAX", 100_000))
+	}
+	lm, err := core.NewLifecycleManager(components, nil, nil)
 	if err != nil {
 		return nil, err
 	}
 	app := &OrdersApp{
-		db:        engine,
-		outbox:    db.NewOutboxWriter(nil),
-		lifecycle: lm,
-		mux:       http.NewServeMux(),
+		db:          engine,
+		outbox:      db.NewOutboxWriter(nil),
+		batcher:     batcher,
+		replayCache: rc,
+		lifecycle:   lm,
+		mux:         http.NewServeMux(),
 	}
 	app.mux.HandleFunc("GET /healthz", app.handleHealthz)
 	app.mux.HandleFunc("POST /orders", app.handleCreateOrder)
 	return app, nil
+}
+
+// ResetReplayCache clears in-memory completed idempotency entries (for admin reset endpoints).
+func (a *OrdersApp) ResetReplayCache() {
+	if a.replayCache != nil {
+		a.replayCache.Clear()
+	}
 }
 
 // Startup starts lifecycle components and provisions canonical tables + example_http_orders.
@@ -223,35 +280,67 @@ func (a *OrdersApp) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reqHash := db.CanonicalRequestHashSKU(sku)
+	const orderTTLSeconds = 86_400.0
+	now := time.Now()
+	if a.replayCache != nil {
+		if cachedJSON, hit, conflict := a.replayCache.Lookup(idemKey, reqHash, now.UnixNano()); conflict {
+			ae := core.IdempotencyConflictError("Idempotency key already used with a different payload", map[string]any{"key": idemKey})
+			writeJSON(w, r, core.HTTPStatusForError(ae), ae.ToMap())
+			return
+		} else if hit {
+			writeRawJSON(w, r, http.StatusCreated, []byte(cachedJSON))
+			return
+		}
+	}
+
 	sendEmail := req.SendEmail == nil || *req.SendEmail
 	var corrID string
 	if op := core.FromContext(r.Context()); op != nil {
 		corrID = op.CorrelationID
 	}
 
-	rawResp, err := CreateOrderSingleRT(
-		r.Context(),
-		a.db,
-		"example_http_orders",
-		idemKey,
-		reqHash,
-		sku,
-		86_400.0,
-		sendEmail,
-		"order.created",
-		`{"order_id":__ORDER_ID__}`,
-		corrID,
-		5,
-	)
-	if err != nil {
-		WriteRetryAfterHeaders(w.Header(), err)
+	expNano := now.Add(time.Duration(orderTTLSeconds * float64(time.Second))).UnixNano()
+	var rawResp string
+	var execErr error
+	if a.batcher != nil {
+		rawResp, execErr = a.batcher.Submit(
+			r.Context(),
+			idemKey,
+			reqHash,
+			sku,
+			orderTTLSeconds,
+			sendEmail,
+			`{"order_id":__ORDER_ID__}`,
+			corrID,
+		)
+	} else {
+		rawResp, execErr = CreateOrderSingleRT(
+			r.Context(),
+			a.db,
+			"example_http_orders",
+			idemKey,
+			reqHash,
+			sku,
+			orderTTLSeconds,
+			sendEmail,
+			"order.created",
+			`{"order_id":__ORDER_ID__}`,
+			corrID,
+			5,
+		)
+	}
+	if execErr != nil {
+		WriteRetryAfterHeaders(w.Header(), execErr)
 		var ae *core.ArgusError
-		if errors.As(err, &ae) {
-			writeJSON(w, r, core.HTTPStatusForError(err), ae.ToMap())
+		if errors.As(execErr, &ae) {
+			writeJSON(w, r, core.HTTPStatusForError(execErr), ae.ToMap())
 			return
 		}
-		writeJSON(w, r, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, r, http.StatusInternalServerError, map[string]any{"error": execErr.Error()})
 		return
+	}
+	if a.replayCache != nil {
+		a.replayCache.Put(idemKey, reqHash, rawResp, expNano)
 	}
 	writeRawJSON(w, r, http.StatusCreated, []byte(rawResp))
 }

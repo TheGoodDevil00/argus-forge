@@ -479,6 +479,12 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 	relayPollMS := envFloat("ARGUS_RELAY_POLL_MS", 25.0)
 	smtpMaxConns := envInt("ARGUS_SMTP_MAX_CONNS", 20)
 	enableRelay := envBool("ARGUS_ENABLE_OUTBOX_RELAY", true)
+	batchCoalesce := envBool("ARGUS_BATCH_COALESCE", true)
+	batchWorkers := envInt("ARGUS_BATCH_WORKERS", 12)
+	batchMaxSize := envInt("ARGUS_BATCH_MAX_SIZE", 32)
+	batchWindowUS := envInt("ARGUS_BATCH_WINDOW_US", 1500)
+	enableReplayCache := envBool("ARGUS_REPLAY_CACHE", true)
+	replayCacheMax := envInt("ARGUS_REPLAY_CACHE_MAX", 100_000)
 
 	engine := newBenchDB(ctx, dsn, pgbouncer, poolSize, maxOverflow)
 	defer func() { _ = engine.Stop(context.Background()) }()
@@ -488,6 +494,30 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 	}
 	if err := migrations.EnsureOrderProcedures(ctx, engine); err != nil {
 		log.Fatal(err)
+	}
+
+	var batcher *httpadapter.OrderBatcher
+	if batchCoalesce {
+		var bErr error
+		batcher, bErr = httpadapter.NewOrderBatcher(engine, httpadapter.OrderBatcherConfig{
+			TableName:    "hetzner_bench_orders",
+			Workers:      batchWorkers,
+			MaxBatchSize: batchMaxSize,
+			BatchWindow:  time.Duration(batchWindowUS) * time.Microsecond,
+			OutboxTopic:  mail.EmailOutboxTopic,
+			MaxAttempts:  5,
+		})
+		if bErr != nil {
+			log.Fatal(bErr)
+		}
+		if err := batcher.Start(ctx); err != nil {
+			log.Fatal(err)
+		}
+		defer func() { _ = batcher.Stop(context.Background()) }()
+	}
+	var replayCache *httpadapter.ReplayCache
+	if enableReplayCache {
+		replayCache = httpadapter.NewReplayCache(replayCacheMax)
 	}
 	truncateTables := func(c context.Context) error {
 		_, err := db.SessionScope(c, engine, db.SessionOptions{}, func(txCtx context.Context, tx pgx.Tx) (struct{}, error) {
@@ -644,9 +674,15 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 		writeRawJSON(w, r, http.StatusOK, []byte(`{"healthy":true}`))
 	})
 	mux.HandleFunc("POST /admin/reset", func(w http.ResponseWriter, r *http.Request) {
+		if replayCache != nil {
+			replayCache.Clear()
+		}
 		if err := truncateTables(r.Context()); err != nil {
 			writeJSON(w, r, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
+		}
+		if replayCache != nil {
+			replayCache.Clear()
 		}
 		writeRawJSON(w, r, http.StatusOK, []byte(`{"ok":true}`))
 	})
@@ -699,11 +735,37 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 			return
 		}
 		reqHash := db.CanonicalRequestHashSKU(req.SKU)
+		const benchOrderTTL = 300.0
+		now := time.Now()
+		if replayCache != nil {
+			if cachedJSON, hit, conflict := replayCache.Lookup(idemKey, reqHash, now.UnixNano()); conflict {
+				ce := core.IdempotencyConflictError("Idempotency key already used with a different payload", map[string]any{"key": idemKey})
+				writeArgusError(w, r, ce)
+				return
+			} else if hit {
+				writeRawJSON(w, r, http.StatusCreated, []byte(cachedJSON))
+				return
+			}
+		}
+
+		expNano := now.Add(time.Duration(benchOrderTTL * float64(time.Second))).UnixNano()
 		var outboxPayload string
 		if req.SendEmail {
 			outboxPayload = httpadapter.BuildEmailOutboxPayload("noreply@argus-forge.local", "bench@example.com", "Confirmed "+req.SKU)
 		}
 		rawResp, execErr := concurrency.RunLimited(opCtx, limiter, nil, func(lCtx context.Context) (string, error) {
+			if batcher != nil {
+				return batcher.Submit(
+					lCtx,
+					idemKey,
+					reqHash,
+					req.SKU,
+					benchOrderTTL,
+					req.SendEmail,
+					outboxPayload,
+					op.CorrelationID,
+				)
+			}
 			return httpadapter.CreateOrderSingleRT(
 				lCtx,
 				engine,
@@ -711,7 +773,7 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 				idemKey,
 				reqHash,
 				req.SKU,
-				300.0,
+				benchOrderTTL,
 				req.SendEmail,
 				mail.EmailOutboxTopic,
 				outboxPayload,
@@ -723,6 +785,9 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 			httpadapter.WriteRetryAfterHeaders(w.Header(), execErr)
 			writeArgusError(w, r, execErr)
 			return
+		}
+		if replayCache != nil {
+			replayCache.Put(idemKey, reqHash, rawResp, expNano)
 		}
 		writeRawJSON(w, r, http.StatusCreated, []byte(rawResp))
 	})
