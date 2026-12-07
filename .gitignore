@@ -40,4 +40,5 @@ Thumbs.db
 # Generated learning notes / scratch artifacts
 temp/
 uv.lock
+go-lightning/
 
