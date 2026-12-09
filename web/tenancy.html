@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Live half-hourly observability and verdict tracker for Argus Forge multi-tenancy EC2 benchmarks.">
+  <meta name="color-scheme" content="light dark">
+  <title>Argus Forge · Multi-Tenancy Live Monitor</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2317191c'/%3E%3Ctext x='16' y='22' font-family='monospace' font-size='18' fill='%23f4f1e9' text-anchor='middle'%3EA%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./assets/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="rail" aria-label="Console navigation">
+      <a class="brand" href="./" aria-label="Argus Forge Edge Console home">
+        <span class="brand-mark" aria-hidden="true">A</span>
+        <span class="brand-text"><strong>Argus Forge</strong><small>tenancy monitor</small></span>
+      </a>
+      <nav class="rail-nav" aria-label="Sections">
+        <a class="nav-link" href="./">Edge Console</a>
+        <a class="nav-link is-active" href="#overview">Overview</a>
+        <a class="nav-link" href="#timeline">30m Timeline</a>
+        <a class="nav-link" href="#verdicts">Verdicts</a>
+        <a class="nav-link" href="#checkpoints">Checkpoints</a>
+      </nav>
+      <div class="rail-foot">
+        <p class="eyebrow">Feed</p>
+        <p class="rail-api mono">/api/tenancy/summary</p>
+        <p class="rail-note" id="lastSync">Waiting for data…</p>
+        <p class="rail-note" id="failsafeNote">Failsafe: —</p>
+      </div>
+    </aside>
+
+    <main class="main" id="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <p class="eyebrow">Multi-Tenancy EC2 Campaign / <span id="campaignStatus">IDLE</span></p>
+          <h1>Live benchmark telemetry</h1>
+          <p class="lede" id="activeLine">Half-hourly checkpoints and per-test verdicts pushed from the EC2 orchestrator.</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="chip chip-status" id="statusChip" data-status="unknown">
+            <span class="dot" aria-hidden="true"></span><span id="statusChipText">IDLE</span>
+          </span>
+          <button class="btn btn-quiet" id="refreshBtn" type="button">Refresh now</button>
+          <label class="switch" style="margin-left:6px">
+            <input id="autoRefresh" type="checkbox" checked>
+            <span class="switch-track" aria-hidden="true"></span>
+            <span class="switch-text">Auto 60s</span>
+          </label>
+        </div>
+      </header>
+
+      <section class="kpis" id="overview" aria-label="Campaign KPIs">
+        <article class="kpi">
+          <p class="kpi-label">Capacity (N_CAP)</p>
+          <p class="kpi-value" id="kpiCap">—</p>
+          <p class="kpi-foot" id="kpiCapFoot">Pending Suite B</p>
+        </article>
+        <article class="kpi">
+          <p class="kpi-label">Ceiling C (c128)</p>
+          <p class="kpi-value"><span id="kpiCeil">—</span><span class="unit">rps</span></p>
+          <p class="kpi-foot" id="kpiCeilFoot">Ref: 7,094.2 req/s</p>
+        </article>
+        <article class="kpi">
+          <p class="kpi-label">Live CPU (BE / DB)</p>
+          <p class="kpi-value" id="kpiCpu">—</p>
+          <p class="kpi-foot" id="kpiCpuFoot">LG CPU: — | PgB wait: —</p>
+        </article>
+        <article class="kpi">
+          <p class="kpi-label">Outbox backlog</p>
+          <p class="kpi-value" id="kpiOutbox">—</p>
+          <p class="kpi-foot" id="kpiOutboxFoot">Oldest age: —</p>
+        </article>
+      </section>
+
+      <section class="card" id="timeline" style="margin-top:20px">
+        <div class="card-head">
+          <div><p class="eyebrow">30-minute rollups &amp; test completions</p><h2>CPU &amp; Write p99 trend</h2></div>
+          <span class="muted mono" id="timelineCount">0 points</span>
+        </div>
+        <div id="trendChart" style="width:100%;min-height:220px;overflow-x:auto"></div>
+      </section>
+
+      <section class="card" id="verdicts" style="margin-top:20px">
+        <div class="card-head">
+          <div><p class="eyebrow">Suites A–E</p><h2>Completed test verdicts</h2></div>
+          <span class="muted mono" id="verdictCount">0 tests</span>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Test</th><th>Profile</th><th>Verdict</th><th>Write RPS</th>
+                <th>W p99 (ms)</th><th>R p99 (ms)</th><th>BE CPU%</th><th>DB CPU%</th>
+                <th>IOPS p95</th><th>PgB wait</th><th>Notes / Failed</th>
+              </tr>
+            </thead>
+            <tbody id="verdictsBody"><tr><td colspan="11" class="empty-inline">No completed tests yet.</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card" id="checkpoints" style="margin-top:20px">
+        <div class="card-head">
+          <div><p class="eyebrow">Live push log</p><h2>Recent checkpoints &amp; events</h2></div>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>UTC</th><th>Kind</th><th>Test</th><th>BE / DB / LG CPU%</th>
+                <th>Go RSS / GR</th><th>DB IOPS / PgB</th><th>Outbox (pend / age)</th><th>Detail</th>
+              </tr>
+            </thead>
+            <tbody id="checkpointsBody"><tr><td colspan="8" class="empty-inline">No checkpoints received yet.</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script type="module" src="./assets/tenancy.js"></script>
+</body>
+</html>

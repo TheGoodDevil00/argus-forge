@@ -41,6 +41,18 @@ Parameters:
     Type: String
     AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
     Description: Globally unique S3 bucket name for staging Go image, k6 script, and compact results
+  DbVolumeSizeGiB:
+    Type: Number
+    Default: 16
+    MinValue: 16
+    MaxValue: 200
+    Description: Root gp3 volume size in GiB for the DB node - gp3 baseline 3000 IOPS and 125 MiBps does not depend on size
+  LoadGenVolumeSizeGiB:
+    Type: Number
+    Default: 16
+    MinValue: 16
+    MaxValue: 200
+    Description: Root gp3 volume size in GiB for the k6 load generator node
 
 Resources:
   ArtifactBucket:
@@ -171,7 +183,7 @@ Resources:
         BlockDeviceMappings:
           - DeviceName: /dev/xvda
             Ebs:
-              VolumeSize: 16
+              VolumeSize: !Ref DbVolumeSizeGiB
               VolumeType: gp3
               Encrypted: true
               DeleteOnTermination: true
@@ -235,7 +247,7 @@ Resources:
         BlockDeviceMappings:
           - DeviceName: /dev/xvda
             Ebs:
-              VolumeSize: 16
+              VolumeSize: !Ref LoadGenVolumeSizeGiB
               VolumeType: gp3
               Encrypted: true
               DeleteOnTermination: true

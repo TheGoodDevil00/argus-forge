@@ -1,0 +1,96 @@
+{
+  "write": { "p95_ms": 50.0, "p99_ms": 100.0 },
+  "read": { "p95_ms": 25.0, "p99_ms": 50.0 },
+  "error_rate_max": 0.001,
+  "small_error_max_count": 1,
+  "small_error_min_reqs": 1000,
+  "min_samples_individual": 2000,
+  "throughput_achieved_ratio_min": 0.99,
+  "tenant_goodput_ratio_min": 0.999,
+  "worst_window_p99_mult": 2.0,
+  "outbox": {
+    "age_p95_s": 10.0,
+    "age_max_s": 30.0,
+    "pending_slope_max_per_s": 1.0,
+    "end_pending_mult": 2.0,
+    "end_pending_pad": 500
+  },
+  "resources": {
+    "backend_cpu_mean_max": 80.0,
+    "backend_cpu_p95_max": 90.0,
+    "db_cpu_mean_max": 80.0,
+    "db_cpu_p95_max": 90.0,
+    "db_iowait_mean_max": 15.0,
+    "backend_mem_avail_pct_min": 25.0,
+    "backend_rss_mib_max": 2250.0,
+    "db_mem_avail_pct_min": 15.0,
+    "db_pg_mem_pct_max": 90.0,
+    "disk_util_mean_max": 80.0,
+    "disk_w_await_mean_max": 5.0,
+    "disk_iops_p95_max": 2400.0,
+    "disk_kbs_p95_max": 102400.0,
+    "pgb_cl_waiting_mean_max": 5.0,
+    "pgb_maxwait_us_max": 100000.0,
+    "pool_acquire_ms_max": 2.0,
+    "pool_empty_ratio_max": 0.05,
+    "pg_lock_wait_mean_max": 2.0,
+    "pg_lwlock_wait_mean_max": 4.0,
+    "goroutine_slope_max_per_s": 1.0,
+    "fd_ratio_max": 0.50
+  },
+  "cross_tenant": {
+    "spread_mult": 2.0,
+    "spread_pad_ms": 5.0,
+    "jain_min": 0.99,
+    "compliant_429_max": 0.0001,
+    "victim_p99_mult": 1.5,
+    "victim_p99_pad_ms": 20.0,
+    "victim_fail_delta_max": 0.001
+  },
+  "validity": {
+    "loadgen_cpu_mean_max": 75.0,
+    "loadgen_vus_ratio_max": 0.90,
+    "sampler_coverage_min": 0.90
+  },
+  "spike_agg": {
+    "hold_error_rate_max": 0.01,
+    "hold_p99_ms_max": 250.0,
+    "ttr_s_max": 30.0,
+    "outbox_drain_s_max": 60.0
+  },
+  "churn": {
+    "purge_p99_mult": 1.5,
+    "purge_p99_pad_ms": 20.0,
+    "first10_p99_ms_max": 150.0,
+    "rss_growth_max": 0.15,
+    "goroutine_drift_max": 0.10
+  },
+  "soak": {
+    "p99_drift_mult": 1.2,
+    "rss_growth_max": 0.10,
+    "goroutine_drift_max": 0.10,
+    "fd_drift_max": 0.10,
+    "idem_size_growth_max": 0.15,
+    "dead_tuple_ratio_max": 0.20
+  },
+  "recovery_ttr_s": {
+    "E8-F1-PGB": 30,
+    "E8-F2-PGKILL": 60,
+    "E8-F3-PGPAUSE": 30,
+    "E8-F4-DELAY": 30,
+    "E8-F5-LOSS": 30,
+    "E8-F6-SMTP": 30,
+    "E8-F7-GOKILL": 30,
+    "E8-F8-DISK": 30,
+    "E8-F9-CPU": 15,
+    "E8-F10-GORESTART": 30
+  },
+  "previous_batch": {
+    "c64_rps": 5784.56,
+    "c128_rps": 7094.21,
+    "spike_hold_rps": 6225.7,
+    "spike_hold_p50_ms": 24.581,
+    "spike_hold_p99_ms": 114.03,
+    "spike_hold_err": 0.0
+  }
+}

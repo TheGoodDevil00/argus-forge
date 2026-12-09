@@ -8,6 +8,6 @@
     "dev": "node scripts/dev-server.mjs",
     "start": "node scripts/dev-server.mjs",
     "build": "node scripts/build-static.mjs",
-    "check": "node --check assets/app.js && node --check assets/api.js && node --check assets/charts.js && node --check assets/config.js && node --check assets/format.js && node --check assets/store.js && node --check scripts/dev-server.mjs && node --check scripts/build-static.mjs"
+    "check": "node --check assets/app.js && node --check assets/api.js && node --check assets/charts.js && node --check assets/config.js && node --check assets/format.js && node --check assets/store.js && node --check scripts/dev-server.mjs && node --check scripts/build-static.mjs && node --check worker.mjs && node --check assets/tenancy.js"
   }
 }

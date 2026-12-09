@@ -1,0 +1,3873 @@
+[
+  {
+    "id": "A00",
+    "suite": "A",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "smoke",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 300,
+    "ruleset": "smoke",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {},
+    "phases": [],
+    "faults": []
+  },
+  {
+    "id": "A01-1",
+    "suite": "A",
+    "profile": "P0",
+    "image": "parity",
+    "script": "calibration",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 300,
+    "ruleset": "parity",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {},
+    "phases": [],
+    "faults": []
+  },
+  {
+    "id": "A02-1",
+    "suite": "A",
+    "profile": "P0",
+    "image": "tenancy",
+    "script": "calibration",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 300,
+    "ruleset": "parity",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {},
+    "phases": [],
+    "faults": []
+  },
+  {
+    "id": "A01-2",
+    "suite": "A",
+    "profile": "P0",
+    "image": "parity",
+    "script": "calibration",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 300,
+    "ruleset": "parity",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {},
+    "phases": [],
+    "faults": []
+  },
+  {
+    "id": "A02-2",
+    "suite": "A",
+    "profile": "P0",
+    "image": "tenancy",
+    "script": "calibration",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 300,
+    "ruleset": "parity",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {},
+    "phases": [],
+    "faults": []
+  },
+  {
+    "id": "A01-3",
+    "suite": "A",
+    "profile": "P0",
+    "image": "parity",
+    "script": "calibration",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 300,
+    "ruleset": "parity",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {},
+    "phases": [],
+    "faults": []
+  },
+  {
+    "id": "A02-3",
+    "suite": "A",
+    "profile": "P0",
+    "image": "tenancy",
+    "script": "calibration",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 300,
+    "ruleset": "parity",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {},
+    "phases": [],
+    "faults": []
+  },
+  {
+    "id": "A03",
+    "suite": "A",
+    "profile": "P0",
+    "image": "tenancy",
+    "script": "orders_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "parity_spike",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "spike_profile",
+      "BASELINE_RPS": "710",
+      "SPIKE_RPS": "6250",
+      "WARMUP_DURATION": "2m",
+      "RAMP_UP_DURATION": "15s",
+      "HOLD_DURATION": "2m",
+      "RAMP_DOWN_DURATION": "1s",
+      "RECOVERY_DURATION": "3m",
+      "PREALLOCATED_VUS": "650",
+      "MAX_VUS": "2200",
+      "EMAIL_RATIO": "0.2"
+    },
+    "phases": [
+      [
+        "warmup",
+        0,
+        60,
+        false
+      ],
+      [
+        "baseline",
+        60,
+        120,
+        true
+      ],
+      [
+        "spike_ramp",
+        120,
+        135,
+        false
+      ],
+      [
+        "hold_peak",
+        135,
+        255,
+        true
+      ],
+      [
+        "ramp_down",
+        255,
+        256,
+        false
+      ],
+      [
+        "recovery_first_30s",
+        256,
+        286,
+        true
+      ],
+      [
+        "recovery_steady",
+        286,
+        436,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1-N0000",
+    "suite": "A",
+    "profile": "P0",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "1",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "0",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1-N0001",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "1",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1-N1000",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": false,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "1000",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1-N0010",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "10",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1-N0250",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": false,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "250",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1-N0002",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "2",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1-N0500",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": false,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "500",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1-N0005",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "5",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1-N0100",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "100",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1-N0025",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "25",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1-N0050",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "50",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1-N0001b",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "1",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1Z-N0010",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "10",
+      "DIST": "zipf",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1Z-N0100",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1Z-N1000",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": false,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "1000",
+      "DIST": "zipf",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1L-N0001",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "1",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_LOW}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1L-N0100",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "100",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_LOW}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1L-N1000",
+    "suite": "A",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": false,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "1000",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_LOW}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1I-N0001",
+    "suite": "A",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "1",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "loose",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1I-N0100",
+    "suite": "A",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "100",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "loose",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1I-N1000",
+    "suite": "A",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": true,
+    "tenant_windows": false,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "1000",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "1",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "loose",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E1-N0000b",
+    "suite": "A",
+    "profile": "P0",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "overhead",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "1",
+      "DIST": "uniform",
+      "MIX": "parity",
+      "TENANT_HEADER": "0",
+      "RATE": "{R_HIGH}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "300s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        420,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E2-N040",
+    "suite": "B",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "capacity",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "40",
+      "DIST": "uniform",
+      "MIX": "realistic",
+      "RATE": "1000",
+      "RAMP": "60s",
+      "WARMUP": "120s",
+      "MEASURE": "360s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        180,
+        false
+      ],
+      [
+        "measure",
+        180,
+        540,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E2-N080",
+    "suite": "B",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "capacity",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "80",
+      "DIST": "uniform",
+      "MIX": "realistic",
+      "RATE": "2000",
+      "RAMP": "60s",
+      "WARMUP": "120s",
+      "MEASURE": "360s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        180,
+        false
+      ],
+      [
+        "measure",
+        180,
+        540,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E2-N120",
+    "suite": "B",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "capacity",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "120",
+      "DIST": "uniform",
+      "MIX": "realistic",
+      "RATE": "3000",
+      "RAMP": "60s",
+      "WARMUP": "120s",
+      "MEASURE": "360s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        180,
+        false
+      ],
+      [
+        "measure",
+        180,
+        540,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E2-N160",
+    "suite": "B",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "capacity",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "160",
+      "DIST": "uniform",
+      "MIX": "realistic",
+      "RATE": "4000",
+      "RAMP": "60s",
+      "WARMUP": "120s",
+      "MEASURE": "360s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        180,
+        false
+      ],
+      [
+        "measure",
+        180,
+        540,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E2-N200",
+    "suite": "B",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "capacity",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "200",
+      "DIST": "uniform",
+      "MIX": "realistic",
+      "RATE": "5000",
+      "RAMP": "60s",
+      "WARMUP": "120s",
+      "MEASURE": "360s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        180,
+        false
+      ],
+      [
+        "measure",
+        180,
+        540,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E2-N240",
+    "suite": "B",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "capacity",
+    "audit_tenant_match": true,
+    "tenant_windows": false,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "240",
+      "DIST": "uniform",
+      "MIX": "realistic",
+      "RATE": "6000",
+      "RAMP": "60s",
+      "WARMUP": "120s",
+      "MEASURE": "360s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        180,
+        false
+      ],
+      [
+        "measure",
+        180,
+        540,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E2-N280",
+    "suite": "B",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "capacity",
+    "audit_tenant_match": true,
+    "tenant_windows": false,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "280",
+      "DIST": "uniform",
+      "MIX": "realistic",
+      "RATE": "7000",
+      "RAMP": "60s",
+      "WARMUP": "120s",
+      "MEASURE": "360s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        180,
+        false
+      ],
+      [
+        "measure",
+        180,
+        540,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E2-N320",
+    "suite": "B",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "capacity",
+    "audit_tenant_match": true,
+    "tenant_windows": false,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "320",
+      "DIST": "uniform",
+      "MIX": "realistic",
+      "RATE": "8000",
+      "RAMP": "60s",
+      "WARMUP": "120s",
+      "MEASURE": "360s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        180,
+        false
+      ],
+      [
+        "measure",
+        180,
+        540,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E2F-TEMPLATE",
+    "suite": "B",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "capacity",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "{N}",
+      "DIST": "uniform",
+      "MIX": "realistic",
+      "RATE": "{N*25}",
+      "RAMP": "60s",
+      "WARMUP": "120s",
+      "MEASURE": "600s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        180,
+        false
+      ],
+      [
+        "measure",
+        180,
+        780,
+        true
+      ]
+    ],
+    "faults": [],
+    "template": true
+  },
+  {
+    "id": "E2C-TEMPLATE",
+    "suite": "B",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 2700,
+    "ruleset": "capacity",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "{N}",
+      "DIST": "uniform",
+      "MIX": "realistic",
+      "RATE": "{N*25}",
+      "RAMP": "60s",
+      "WARMUP": "120s",
+      "MEASURE": "1800s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        180,
+        false
+      ],
+      [
+        "measure",
+        180,
+        1980,
+        true
+      ]
+    ],
+    "faults": [],
+    "template": true
+  },
+  {
+    "id": "E2T-090",
+    "suite": "B",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "capacity",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "100",
+      "DIST": "tiered",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.9}",
+      "RAMP": "60s",
+      "WARMUP": "120s",
+      "MEASURE": "360s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        180,
+        false
+      ],
+      [
+        "measure",
+        180,
+        540,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E2T-100",
+    "suite": "B",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "capacity",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "100",
+      "DIST": "tiered",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*1.0}",
+      "RAMP": "60s",
+      "WARMUP": "120s",
+      "MEASURE": "360s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        180,
+        false
+      ],
+      [
+        "measure",
+        180,
+        540,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E2T-110",
+    "suite": "B",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "capacity",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "100",
+      "DIST": "tiered",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*1.1}",
+      "RAMP": "60s",
+      "WARMUP": "120s",
+      "MEASURE": "360s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        180,
+        false
+      ],
+      [
+        "measure",
+        180,
+        540,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E3-FLOOD-P1",
+    "suite": "C",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "noisy_char",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_noisy",
+      "TENANTS": "50",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "NOISY_TENANT": "t00005",
+      "NOISE_KIND": "flood",
+      "NOISE_RPS": "{R_CAP*0.5}",
+      "RAMP": "60s",
+      "CONTROL": "180s",
+      "NOISE": "240s",
+      "RECOVERY": "180s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "control",
+        120,
+        240,
+        true
+      ],
+      [
+        "noise",
+        240,
+        480,
+        true
+      ],
+      [
+        "recovery_first60",
+        480,
+        540,
+        true
+      ],
+      [
+        "recovery_rest",
+        540,
+        660,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E3-FLOOD-P2",
+    "suite": "C",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "noisy",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_noisy",
+      "TENANTS": "50",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "NOISY_TENANT": "t00005",
+      "NOISE_KIND": "flood",
+      "NOISE_RPS": "{R_CAP*0.5}",
+      "RAMP": "60s",
+      "CONTROL": "180s",
+      "NOISE": "240s",
+      "RECOVERY": "180s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "control",
+        120,
+        240,
+        true
+      ],
+      [
+        "noise",
+        240,
+        480,
+        true
+      ],
+      [
+        "recovery_first60",
+        480,
+        540,
+        true
+      ],
+      [
+        "recovery_rest",
+        540,
+        660,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E3-EMAIL-P1",
+    "suite": "C",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "noisy_char",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_noisy",
+      "TENANTS": "50",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "NOISY_TENANT": "t00005",
+      "NOISE_KIND": "email",
+      "NOISE_RPS": "{R_CAP*0.2}",
+      "RAMP": "60s",
+      "CONTROL": "180s",
+      "NOISE": "240s",
+      "RECOVERY": "180s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "control",
+        120,
+        240,
+        true
+      ],
+      [
+        "noise",
+        240,
+        480,
+        true
+      ],
+      [
+        "recovery_first60",
+        480,
+        540,
+        true
+      ],
+      [
+        "recovery_rest",
+        540,
+        660,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E3-EMAIL-P2",
+    "suite": "C",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "noisy",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_noisy",
+      "TENANTS": "50",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "NOISY_TENANT": "t00005",
+      "NOISE_KIND": "email",
+      "NOISE_RPS": "{R_CAP*0.2}",
+      "RAMP": "60s",
+      "CONTROL": "180s",
+      "NOISE": "240s",
+      "RECOVERY": "180s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "control",
+        120,
+        240,
+        true
+      ],
+      [
+        "noise",
+        240,
+        480,
+        true
+      ],
+      [
+        "recovery_first60",
+        480,
+        540,
+        true
+      ],
+      [
+        "recovery_rest",
+        540,
+        660,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E3-HOTKEY-P1",
+    "suite": "C",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "noisy_char",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_noisy",
+      "TENANTS": "50",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "NOISY_TENANT": "t00005",
+      "NOISE_KIND": "hotkey",
+      "NOISE_RPS": "{R_CAP*0.1}",
+      "RAMP": "60s",
+      "CONTROL": "180s",
+      "NOISE": "240s",
+      "RECOVERY": "180s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "control",
+        120,
+        240,
+        true
+      ],
+      [
+        "noise",
+        240,
+        480,
+        true
+      ],
+      [
+        "recovery_first60",
+        480,
+        540,
+        true
+      ],
+      [
+        "recovery_rest",
+        540,
+        660,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E3-HOTKEY-P2",
+    "suite": "C",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "noisy",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_noisy",
+      "TENANTS": "50",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "NOISY_TENANT": "t00005",
+      "NOISE_KIND": "hotkey",
+      "NOISE_RPS": "{R_CAP*0.1}",
+      "RAMP": "60s",
+      "CONTROL": "180s",
+      "NOISE": "240s",
+      "RECOVERY": "180s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "control",
+        120,
+        240,
+        true
+      ],
+      [
+        "noise",
+        240,
+        480,
+        true
+      ],
+      [
+        "recovery_first60",
+        480,
+        540,
+        true
+      ],
+      [
+        "recovery_rest",
+        540,
+        660,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E3-BIG-P1",
+    "suite": "C",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "noisy_char",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_noisy",
+      "TENANTS": "50",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "NOISY_TENANT": "t00005",
+      "NOISE_KIND": "bigpayload",
+      "NOISE_RPS": "300",
+      "RAMP": "60s",
+      "CONTROL": "180s",
+      "NOISE": "240s",
+      "RECOVERY": "180s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "2000",
+      "PAD_BYTES": "65536"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "control",
+        120,
+        240,
+        true
+      ],
+      [
+        "noise",
+        240,
+        480,
+        true
+      ],
+      [
+        "recovery_first60",
+        480,
+        540,
+        true
+      ],
+      [
+        "recovery_rest",
+        540,
+        660,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E3-BIG-P2",
+    "suite": "C",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "noisy",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_noisy",
+      "TENANTS": "50",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "NOISY_TENANT": "t00005",
+      "NOISE_KIND": "bigpayload",
+      "NOISE_RPS": "300",
+      "RAMP": "60s",
+      "CONTROL": "180s",
+      "NOISE": "240s",
+      "RECOVERY": "180s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000",
+      "PAD_BYTES": "65536"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "control",
+        120,
+        240,
+        true
+      ],
+      [
+        "noise",
+        240,
+        480,
+        true
+      ],
+      [
+        "recovery_first60",
+        480,
+        540,
+        true
+      ],
+      [
+        "recovery_rest",
+        540,
+        660,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E3-CONN-P1",
+    "suite": "C",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "noisy_char",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_noisy",
+      "TENANTS": "50",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "NOISY_TENANT": "t00005",
+      "NOISE_KIND": "connchurn",
+      "NOISE_RPS": "500",
+      "RAMP": "60s",
+      "CONTROL": "180s",
+      "NOISE": "240s",
+      "RECOVERY": "180s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "control",
+        120,
+        240,
+        true
+      ],
+      [
+        "noise",
+        240,
+        480,
+        true
+      ],
+      [
+        "recovery_first60",
+        480,
+        540,
+        true
+      ],
+      [
+        "recovery_rest",
+        540,
+        660,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E3-CONN-P2",
+    "suite": "C",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "noisy",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_noisy",
+      "TENANTS": "50",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "NOISY_TENANT": "t00005",
+      "NOISE_KIND": "connchurn",
+      "NOISE_RPS": "500",
+      "RAMP": "60s",
+      "CONTROL": "180s",
+      "NOISE": "240s",
+      "RECOVERY": "180s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "control",
+        120,
+        240,
+        true
+      ],
+      [
+        "noise",
+        240,
+        480,
+        true
+      ],
+      [
+        "recovery_first60",
+        480,
+        540,
+        true
+      ],
+      [
+        "recovery_rest",
+        540,
+        660,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E4-AGG-1",
+    "suite": "C",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "spike_agg",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_spike_agg",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "BASELINE_RPS": "{R_CAP*0.3}",
+      "SPIKE_RPS": "{R_CAP*1.2}",
+      "QUOTA_BASIS_RPS": "{R_CAP*1.2}",
+      "QUOTA_MODE": "plan",
+      "WARMUP": "2m",
+      "RAMP_UP": "15s",
+      "HOLD": "2m",
+      "RAMP_DOWN": "1s",
+      "RECOVERY": "3m",
+      "MAX_VUS": "2500"
+    },
+    "phases": [
+      [
+        "warmup",
+        0,
+        60,
+        false
+      ],
+      [
+        "baseline",
+        60,
+        120,
+        true
+      ],
+      [
+        "spike_ramp",
+        120,
+        135,
+        false
+      ],
+      [
+        "hold_peak",
+        135,
+        255,
+        true
+      ],
+      [
+        "ramp_down",
+        255,
+        256,
+        false
+      ],
+      [
+        "recovery_first_30s",
+        256,
+        286,
+        true
+      ],
+      [
+        "recovery_steady",
+        286,
+        436,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E4-AGG-2",
+    "suite": "C",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "spike_agg",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_spike_agg",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "BASELINE_RPS": "{R_CAP*0.3}",
+      "SPIKE_RPS": "{R_CAP*1.2}",
+      "QUOTA_BASIS_RPS": "{R_CAP*1.2}",
+      "QUOTA_MODE": "plan",
+      "WARMUP": "2m",
+      "RAMP_UP": "15s",
+      "HOLD": "2m",
+      "RAMP_DOWN": "1s",
+      "RECOVERY": "3m",
+      "MAX_VUS": "2500"
+    },
+    "phases": [
+      [
+        "warmup",
+        0,
+        60,
+        false
+      ],
+      [
+        "baseline",
+        60,
+        120,
+        true
+      ],
+      [
+        "spike_ramp",
+        120,
+        135,
+        false
+      ],
+      [
+        "hold_peak",
+        135,
+        255,
+        true
+      ],
+      [
+        "ramp_down",
+        255,
+        256,
+        false
+      ],
+      [
+        "recovery_first_30s",
+        256,
+        286,
+        true
+      ],
+      [
+        "recovery_steady",
+        286,
+        436,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E4-TEN-P2",
+    "suite": "C",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "spike_tenant",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_spike_tenant",
+      "TENANTS": "50",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.7}",
+      "SPIKE_TENANT": "t00010",
+      "SPIKE_MULT": "20",
+      "SPIKE_DURATION": "60s",
+      "RAMP": "60s",
+      "PRE": "180s",
+      "POST": "240s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "control",
+        120,
+        240,
+        true
+      ],
+      [
+        "spike",
+        240,
+        300,
+        true
+      ],
+      [
+        "post_first60",
+        300,
+        360,
+        true
+      ],
+      [
+        "post_rest",
+        360,
+        540,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E4-TEN-P1",
+    "suite": "C",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1200,
+    "ruleset": "spike_char",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_spike_tenant",
+      "TENANTS": "50",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.7}",
+      "SPIKE_TENANT": "t00010",
+      "SPIKE_MULT": "20",
+      "SPIKE_DURATION": "60s",
+      "RAMP": "60s",
+      "PRE": "180s",
+      "POST": "240s",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "control",
+        120,
+        240,
+        true
+      ],
+      [
+        "spike",
+        240,
+        300,
+        true
+      ],
+      [
+        "post_first60",
+        300,
+        360,
+        true
+      ],
+      [
+        "post_rest",
+        360,
+        540,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E5-STRESS-P2",
+    "suite": "C",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": true,
+    "timeout_s": 3600,
+    "ruleset": "stress",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_stress",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "STRESS_START": "{R_CAP*0.5}",
+      "STRESS_STEP": "{R_CAP*0.1}",
+      "STRESS_MAX": "{R_CAP*2.0}",
+      "STEP_HOLD": "120s",
+      "QUOTA_BASIS_RPS": "{R_CAP}",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2500"
+    },
+    "phases": [
+      [
+        "stress_placeholder",
+        0,
+        1,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E5-REC-P2",
+    "suite": "C",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": false,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "stress_rec",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.5}",
+      "RAMP": "10s",
+      "WARMUP": "0s",
+      "MEASURE": "300s",
+      "QUOTA_BASIS_RPS": "{R_CAP}",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        10,
+        false
+      ],
+      [
+        "measure",
+        10,
+        310,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E5-STRESS-P1",
+    "suite": "C",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": true,
+    "timeout_s": 3600,
+    "ruleset": "stress",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_stress",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "STRESS_START": "{R_CAP*0.5}",
+      "STRESS_STEP": "{R_CAP*0.1}",
+      "STRESS_MAX": "{R_CAP*2.0}",
+      "STEP_HOLD": "120s",
+      "QUOTA_BASIS_RPS": "{R_CAP}",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "2500"
+    },
+    "phases": [
+      [
+        "stress_placeholder",
+        0,
+        1,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E5-REC-P1",
+    "suite": "C",
+    "profile": "P1",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": false,
+    "watchdog": false,
+    "timeout_s": 900,
+    "ruleset": "stress_rec",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_steady",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.5}",
+      "RAMP": "10s",
+      "WARMUP": "0s",
+      "MEASURE": "300s",
+      "QUOTA_BASIS_RPS": "{R_CAP}",
+      "QUOTA_MODE": "skip",
+      "MAX_VUS": "1500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        10,
+        false
+      ],
+      [
+        "measure",
+        10,
+        310,
+        true
+      ]
+    ],
+    "faults": []
+  },
+  {
+    "id": "E7-CHURN",
+    "suite": "D",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 2400,
+    "ruleset": "churn",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_churn",
+      "TENANTS": "100",
+      "DIST": "uniform",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "CHURN_PERIOD": "30",
+      "CHURN_STEP": "10",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "1200s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "measure",
+        120,
+        1320,
+        true
+      ]
+    ],
+    "faults": [],
+    "compute_default_quota": "churn"
+  },
+  {
+    "id": "E7-ONBOARD",
+    "suite": "D",
+    "profile": "P2",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1800,
+    "ruleset": "onboard",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_onboard",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.5}",
+      "ONBOARD_TENANTS": "500",
+      "ONBOARD_RPS": "{R_CAP*0.2}",
+      "RAMP": "60s",
+      "ONBOARD_AT": "180s",
+      "ONBOARD_DURATION": "300s",
+      "POST": "180s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "pre",
+        120,
+        240,
+        true
+      ],
+      [
+        "onboard",
+        240,
+        540,
+        true
+      ],
+      [
+        "post",
+        540,
+        720,
+        true
+      ]
+    ],
+    "faults": [],
+    "compute_default_quota": "onboard"
+  },
+  {
+    "id": "E8-F1-PGB",
+    "suite": "D",
+    "profile": "P2F",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "failure",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_failure",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "420s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "pre",
+        120,
+        240,
+        true
+      ],
+      [
+        "fault",
+        240,
+        245,
+        true
+      ],
+      [
+        "post",
+        245,
+        540,
+        true
+      ]
+    ],
+    "faults": [
+      {
+        "host": "db",
+        "kind": "pgb_restart",
+        "start_delay": 255,
+        "duration": 0
+      }
+    ]
+  },
+  {
+    "id": "E8-F2-PGKILL",
+    "suite": "D",
+    "profile": "P2F",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "failure",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_failure",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "420s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "pre",
+        120,
+        240,
+        true
+      ],
+      [
+        "fault",
+        240,
+        245,
+        true
+      ],
+      [
+        "post",
+        245,
+        540,
+        true
+      ]
+    ],
+    "faults": [
+      {
+        "host": "db",
+        "kind": "pg_kill",
+        "start_delay": 255,
+        "duration": 0
+      }
+    ]
+  },
+  {
+    "id": "E8-F3-PGPAUSE",
+    "suite": "D",
+    "profile": "P2F",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "failure",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_failure",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "440s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "pre",
+        120,
+        240,
+        true
+      ],
+      [
+        "fault",
+        240,
+        260,
+        true
+      ],
+      [
+        "post",
+        260,
+        560,
+        true
+      ]
+    ],
+    "faults": [
+      {
+        "host": "db",
+        "kind": "pg_pause",
+        "start_delay": 255,
+        "duration": 20
+      }
+    ]
+  },
+  {
+    "id": "E8-F4-DELAY",
+    "suite": "D",
+    "profile": "P2F",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "failure",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_failure",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "540s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "pre",
+        120,
+        240,
+        true
+      ],
+      [
+        "fault",
+        240,
+        360,
+        true
+      ],
+      [
+        "post",
+        360,
+        660,
+        true
+      ]
+    ],
+    "faults": [
+      {
+        "host": "backend",
+        "kind": "net_delay",
+        "start_delay": 255,
+        "duration": 120
+      }
+    ]
+  },
+  {
+    "id": "E8-F5-LOSS",
+    "suite": "D",
+    "profile": "P2F",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "failure",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_failure",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "540s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "pre",
+        120,
+        240,
+        true
+      ],
+      [
+        "fault",
+        240,
+        360,
+        true
+      ],
+      [
+        "post",
+        360,
+        660,
+        true
+      ]
+    ],
+    "faults": [
+      {
+        "host": "backend",
+        "kind": "net_loss",
+        "start_delay": 255,
+        "duration": 120
+      }
+    ]
+  },
+  {
+    "id": "E8-F6-SMTP",
+    "suite": "D",
+    "profile": "P2F",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "failure",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_failure",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "540s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "pre",
+        120,
+        240,
+        true
+      ],
+      [
+        "fault",
+        240,
+        360,
+        true
+      ],
+      [
+        "post",
+        360,
+        660,
+        true
+      ]
+    ],
+    "faults": [
+      {
+        "host": "db",
+        "kind": "smtp_stop",
+        "start_delay": 255,
+        "duration": 120
+      }
+    ]
+  },
+  {
+    "id": "E8-F7-GOKILL",
+    "suite": "D",
+    "profile": "P2F",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "failure",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_failure",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "420s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "pre",
+        120,
+        240,
+        true
+      ],
+      [
+        "fault",
+        240,
+        245,
+        true
+      ],
+      [
+        "post",
+        245,
+        540,
+        true
+      ]
+    ],
+    "faults": [
+      {
+        "host": "backend",
+        "kind": "go_kill",
+        "start_delay": 255,
+        "duration": 0
+      }
+    ]
+  },
+  {
+    "id": "E8-F8-DISK",
+    "suite": "D",
+    "profile": "P2F",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "failure",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_failure",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "540s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "pre",
+        120,
+        240,
+        true
+      ],
+      [
+        "fault",
+        240,
+        360,
+        true
+      ],
+      [
+        "post",
+        360,
+        660,
+        true
+      ]
+    ],
+    "faults": [
+      {
+        "host": "db",
+        "kind": "disk",
+        "start_delay": 255,
+        "duration": 120
+      }
+    ]
+  },
+  {
+    "id": "E8-F9-CPU",
+    "suite": "D",
+    "profile": "P2F",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "failure",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_failure",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "540s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "pre",
+        120,
+        240,
+        true
+      ],
+      [
+        "fault",
+        240,
+        360,
+        true
+      ],
+      [
+        "post",
+        360,
+        660,
+        true
+      ]
+    ],
+    "faults": [
+      {
+        "host": "backend",
+        "kind": "cpu",
+        "start_delay": 255,
+        "duration": 120
+      }
+    ]
+  },
+  {
+    "id": "E8-F10-GORESTART",
+    "suite": "D",
+    "profile": "P2F",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 1500,
+    "ruleset": "failure",
+    "audit_tenant_match": true,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_failure",
+      "TENANTS": "100",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.6}",
+      "RAMP": "60s",
+      "WARMUP": "60s",
+      "MEASURE": "420s",
+      "QUOTA_MODE": "plan",
+      "MAX_VUS": "2000"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        120,
+        false
+      ],
+      [
+        "pre",
+        120,
+        240,
+        true
+      ],
+      [
+        "fault",
+        240,
+        245,
+        true
+      ],
+      [
+        "post",
+        245,
+        540,
+        true
+      ]
+    ],
+    "faults": [
+      {
+        "host": "backend",
+        "kind": "go_restart",
+        "start_delay": 255,
+        "duration": 0
+      }
+    ]
+  },
+  {
+    "id": "E6-SOAK",
+    "suite": "E",
+    "profile": "P3",
+    "image": "tenancy",
+    "script": "tenancy_bench.js",
+    "reset": true,
+    "watchdog": false,
+    "timeout_s": 9000,
+    "ruleset": "soak",
+    "audit_tenant_match": false,
+    "tenant_windows": true,
+    "env": {
+      "SCENARIO_MODE": "mt_soak",
+      "TENANTS": "200",
+      "DIST": "zipf",
+      "MIX": "realistic",
+      "RATE": "{R_CAP*0.75}",
+      "SOAK_AMP": "0.2",
+      "SOAK_PERIOD": "1800",
+      "SOAK_DURATION": "7200",
+      "BURSTY_TENANTS": "t00002,t00003,t00004",
+      "BURST_MULT": "3",
+      "BURST_EVERY": "300",
+      "BURST_DURATION": "30",
+      "QUOTA_MODE": "plan",
+      "QUOTA_OVERRIDE_MULT": "t00002,t00003,t00004:4",
+      "MAX_VUS": "2500"
+    },
+    "phases": [
+      [
+        "ramp",
+        0,
+        60,
+        false
+      ],
+      [
+        "warm",
+        60,
+        600,
+        false
+      ],
+      [
+        "w01",
+        600,
+        900,
+        true
+      ],
+      [
+        "w02",
+        900,
+        1200,
+        true
+      ],
+      [
+        "w03",
+        1200,
+        1500,
+        true
+      ],
+      [
+        "w04",
+        1500,
+        1800,
+        true
+      ],
+      [
+        "w05",
+        1800,
+        2100,
+        true
+      ],
+      [
+        "w06",
+        2100,
+        2400,
+        true
+      ],
+      [
+        "w07",
+        2400,
+        2700,
+        true
+      ],
+      [
+        "w08",
+        2700,
+        3000,
+        true
+      ],
+      [
+        "w09",
+        3000,
+        3300,
+        true
+      ],
+      [
+        "w10",
+        3300,
+        3600,
+        true
+      ],
+      [
+        "w11",
+        3600,
+        3900,
+        true
+      ],
+      [
+        "w12",
+        3900,
+        4200,
+        true
+      ],
+      [
+        "w13",
+        4200,
+        4500,
+        true
+      ],
+      [
+        "w14",
+        4500,
+        4800,
+        true
+      ],
+      [
+        "w15",
+        4800,
+        5100,
+        true
+      ],
+      [
+        "w16",
+        5100,
+        5400,
+        true
+      ],
+      [
+        "w17",
+        5400,
+        5700,
+        true
+      ],
+      [
+        "w18",
+        5700,
+        6000,
+        true
+      ],
+      [
+        "w19",
+        6000,
+        6300,
+        true
+      ],
+      [
+        "w20",
+        6300,
+        6600,
+        true
+      ],
+      [
+        "w21",
+        6600,
+        6900,
+        true
+      ],
+      [
+        "w22",
+        6900,
+        7200,
+        true
+      ]
+    ],
+    "faults": []
+  }
+]
