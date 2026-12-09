@@ -319,6 +319,7 @@ New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
 $copyPaths = @(
     "benchmarks\tenancy\gen_matrix.py",
+    "benchmarks\tenancy\test_matrix.json",
     "benchmarks\tenancy\slo.json",
     "benchmarks\tenancy\analyze_tenancy.py",
     "benchmarks\tenancy\publish_summary.py",
@@ -378,7 +379,7 @@ $startInv = Invoke-CtrlSsm -InstanceId $ctrlInstId -Commands @(
     "aws s3 cp s3://$ctrlBucketActual/ctrl/repo/ /opt/argus-ctrl/ --recursive --quiet",
     "find /opt/argus-ctrl -type f \( -name '*.sh' -o -name '*.py' -o -name '*.sql' -o -name '*.env' -o -name '*.js' \) -exec sed -i 's/\r$//' {} +",
     "chmod +x /opt/argus-ctrl/benchmarks/tenancy/remote_campaign_runner.py",
-    "setsid nohup $runnerCmd >/opt/argus-ctrl/runner.log 2>&1 < /dev/null &",
+    "cd /opt/argus-ctrl && setsid nohup $runnerCmd >/opt/argus-ctrl/runner.log 2>&1 < /dev/null &",
     "sleep 2",
     "pgrep -af remote_campaign_runner.py"
 ) -TimeoutSeconds 180

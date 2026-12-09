@@ -57,8 +57,8 @@ def log(msg: str) -> None:
     print(f"[{ts}] {msg}", flush=True)
 
 
-def run_cmd(cmd: List[str], check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess:
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+def run_cmd(cmd: List[str], check: bool = True, timeout: int = 300, cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=str(cwd or ROOT))
     if check and proc.returncode != 0:
         raise CampaignError(
             f"Command failed (rc={proc.returncode}): {' '.join(cmd)}\n"
@@ -869,37 +869,52 @@ class RemoteCampaignRunner:
         return v
 
     def _run_suite_a(self, out: Dict[str, str], matrix: List[Dict[str, Any]]) -> None:
-        v0 = self.run_test(out, "A00")
-        if v0.get("verdict") != "PASS":
-            raise CampaignError("A00 functional smoke FAILED")
-        a01c, a02c, a02ceil = [], [], []
-        for i in (1, 2, 3):
-            v1 = self.run_test(out, f"A01-{i}")
-            a01c.append(float(v1["calibration"]["c128_rps"]))
-            v2 = self.run_test(out, f"A02-{i}")
-            a02c.append(float(v2["calibration"]["c128_rps"]))
-            a02ceil.append(float(v2["calibration"]["ceiling_rps"]))
-        med1 = sorted(a01c)[1]
-        med2 = sorted(a02c)[1]
-        ceiling = sorted(a02ceil)[1]
-        delta_pct = abs(med2 - med1) / med1 * 100.0
-        log(f"[GATE G-PARITY-1] A01_med={med1:.1f} A02_med={med2:.1f} delta={delta_pct:.2f}%")
-        if delta_pct > 3.0:
-            raise CampaignError(f"G-PARITY-1 FAILED (delta={delta_pct:.2f}% > 3.0%)")
-
+        done = self.prog.get("completed_tests") or {}
         st = load_state(self.cfg.stack_name)
-        st["C"] = round(ceiling, 1)
-        st["R_HIGH"] = int(round((ceiling * 0.5) / 100.0) * 100)
-        st["R_LOW"] = int(round((ceiling * 0.2) / 100.0) * 100)
-        save_state(st)
+        if not (self.cfg.resume and done.get("A00") == "PASS"):
+            v0 = self.run_test(out, "A00")
+            if v0.get("verdict") != "PASS":
+                raise CampaignError("A00 functional smoke FAILED")
+        else:
+            log("[SKIP] A00 already completed on resume.")
 
-        v3 = self.run_test_with_retry(out, "A03")
-        if v3.get("verdict") != "PASS":
-            log("[WARN] A03 failed G-PARITY-3; re-running once...")
-            self.run_test(out, "A03")
+        if not (self.cfg.resume and st.get("C") and all(f"A0{k}-{i}" in done for k in (1, 2) for i in (1, 2, 3))):
+            a01c, a02c, a02ceil = [], [], []
+            for i in (1, 2, 3):
+                v1 = self.run_test(out, f"A01-{i}")
+                a01c.append(float(v1["calibration"]["c128_rps"]))
+                v2 = self.run_test(out, f"A02-{i}")
+                a02c.append(float(v2["calibration"]["c128_rps"]))
+                a02ceil.append(float(v2["calibration"]["ceiling_rps"]))
+            med1 = sorted(a01c)[1]
+            med2 = sorted(a02c)[1]
+            ceiling = sorted(a02ceil)[1]
+            delta_pct = abs(med2 - med1) / med1 * 100.0
+            log(f"[GATE G-PARITY-1] A01_med={med1:.1f} A02_med={med2:.1f} delta={delta_pct:.2f}%")
+            if delta_pct > 3.0:
+                raise CampaignError(f"G-PARITY-1 FAILED (delta={delta_pct:.2f}% > 3.0%)")
+
+            st = load_state(self.cfg.stack_name)
+            st["C"] = round(ceiling, 1)
+            st["R_HIGH"] = int(round((ceiling * 0.5) / 100.0) * 100)
+            st["R_LOW"] = int(round((ceiling * 0.2) / 100.0) * 100)
+            save_state(st)
+        else:
+            log(f"[SKIP] A01/A02 parity calibration already completed on resume (C={st.get('C')}).")
+
+        if not (self.cfg.resume and "A03" in done):
+            v3 = self.run_test_with_retry(out, "A03")
+            if v3.get("verdict") != "PASS":
+                log("[WARN] A03 failed G-PARITY-3; re-running once...")
+                self.run_test(out, "A03")
+        else:
+            log("[SKIP] A03 already completed on resume.")
 
         for e in matrix:
             if e.get("suite") == "A" and str(e.get("id", "")).startswith("E1"):
+                if self.cfg.resume and e["id"] in done:
+                    log(f"[SKIP] {e['id']} already completed on resume.")
+                    continue
                 self.run_test_with_retry(out, e["id"])
 
     def _run_suite_b(self, out: Dict[str, str]) -> None:
@@ -962,9 +977,13 @@ class RemoteCampaignRunner:
             self.run_test_with_retry(out, tid)
 
     def _run_generic_suite(self, out: Dict[str, str], matrix: List[Dict[str, Any]], suite: str) -> None:
+        done = self.prog.get("completed_tests") or {}
         err_streak = 0
         for e in matrix:
             if e.get("suite") == suite and not e.get("template"):
+                if self.cfg.resume and e["id"] in done:
+                    log(f"[SKIP] {e['id']} already completed on resume.")
+                    continue
                 try:
                     self.run_test_with_retry(out, e["id"])
                     err_streak = 0
@@ -1000,8 +1019,10 @@ class RemoteCampaignRunner:
         return bundle_path
 
     def run(self) -> int:
-        run_cmd([sys.executable, str(GEN_MATRIX_PY), "--check"], timeout=60)
+        run_cmd([sys.executable, str(GEN_MATRIX_PY), "--check", "--out", str(MATRIX_PATH)], timeout=60, cwd=ROOT)
         matrix = load_json(MATRIX_PATH, [])
+        if not matrix:
+            raise CampaignError(f"Empty or missing test matrix at {MATRIX_PATH}")
         status = "COMPLETED"
         try:
             for suite in self.cfg.suites:

@@ -123,7 +123,7 @@ class TestRemoteCampaignRunner(unittest.TestCase):
                 RESULTS_DIR=results_dir,
                 REPORT_PATH=report_path,
             ), mock.patch.object(R, "run_cmd", return_value=subprocess.CompletedProcess([], 0, "OK", "")), \
-               mock.patch.object(R, "load_json", return_value=[]), \
+               mock.patch.object(R, "load_json", return_value=[{"id": "A00", "suite": "A"}]), \
                mock.patch.object(R.subprocess, "Popen") as popen_mock:
                 runner = R.RemoteCampaignRunner(cfg, aws_cli=aws)
                 runner._publish = lambda *a, **kw: published.append((a, kw)) or True

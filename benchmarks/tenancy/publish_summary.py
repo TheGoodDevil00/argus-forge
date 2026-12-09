@@ -130,7 +130,11 @@ def main():
     try:
         req = urllib.request.Request(
             url, data=json.dumps(payload).encode("utf-8"), method="POST",
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {token}",
+                "User-Agent": "argus-forge-publisher/1.0",
+            },
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
             print(f"[CF-OK] {args.event} {args.test or ''} -> {resp.status}")
