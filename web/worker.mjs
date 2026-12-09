@@ -71,8 +71,20 @@ export default {
         return jsonResp({ error: "invalid json" }, 400);
       }
       const kind = body && body.kind;
-      if (!["session", "checkpoint", "verdict", "teardown", "final_bundle"].includes(kind)) {
+      if (!["session", "checkpoint", "verdict", "teardown", "final_bundle", "reset"].includes(kind)) {
         return jsonResp({ error: "invalid kind" }, 400);
+      }
+
+      if (kind === "reset") {
+        await Promise.all([
+          env.TENANCY_KV.put("tenancy:latest", JSON.stringify({
+            status: "IDLE", updated_at: body.ts_utc || new Date().toISOString(),
+            state: {}, active: null, verdicts: {}, final_ready: false,
+          })),
+          env.TENANCY_KV.put("tenancy:timeline", JSON.stringify([])),
+          env.TENANCY_KV.put("tenancy:final", JSON.stringify({ ready: false })),
+        ]);
+        return jsonResp({ ok: true, reset: true });
       }
 
       const now = body.ts_utc || new Date().toISOString();

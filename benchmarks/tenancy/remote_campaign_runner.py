@@ -218,13 +218,29 @@ class AwsClients:
                     pass
 
     def delete_stack_and_wait(self, stack_name: str, bucket_name: str = "") -> None:
-        if bucket_name:
-            self.empty_bucket(bucket_name)
-        if not self.stack_exists(stack_name):
-            return
-        log(f"[CFN] Deleting stack '{stack_name}'...")
-        self.aws(["cloudformation", "delete-stack", "--stack-name", stack_name], check=False, timeout=120)
-        self.aws(["cloudformation", "wait", "stack-delete-complete", "--stack-name", stack_name], check=False, timeout=900)
+        for attempt in range(3):
+            if bucket_name:
+                self.empty_bucket(bucket_name)
+            if not self.stack_exists(stack_name):
+                return
+            log(f"[CFN] Deleting stack '{stack_name}' (attempt {attempt + 1})...")
+            self.aws(["cloudformation", "delete-stack", "--stack-name", stack_name], check=False, timeout=120)
+            self.aws(["cloudformation", "wait", "stack-delete-complete", "--stack-name", stack_name], check=False, timeout=900)
+            if not self.stack_exists(stack_name):
+                return
+            status_proc = self.aws(
+                ["cloudformation", "describe-stacks", "--stack-name", stack_name, "--query", "Stacks[0].StackStatus", "--output", "text"],
+                check=False,
+                timeout=60,
+            )
+            st = status_proc.stdout.strip()
+            log(f"[CFN-WARN] Stack '{stack_name}' still in status '{st}'; retrying cleanup...")
+            if not bucket_name:
+                try:
+                    outs = self.get_stack_outputs(stack_name)
+                    bucket_name = outs.get("ArtifactBucketName") or outs.get("CtrlBucketName") or ""
+                except Exception:
+                    pass
 
     def ssm_shell(self, instance_id: str, commands: List[str], timeout_seconds: int = 300) -> Dict[str, Any]:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as tf:

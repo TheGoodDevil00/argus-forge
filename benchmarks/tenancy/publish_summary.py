@@ -66,7 +66,7 @@ def summarize_tails(be_path, db_path, lg_path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--event", required=True, choices=["session", "checkpoint", "verdict", "teardown", "final_bundle"])
+    ap.add_argument("--event", required=True, choices=["session", "checkpoint", "verdict", "teardown", "final_bundle", "reset"])
     ap.add_argument("--state", default=str(TEMP_DIR / "campaign_state.json"))
     ap.add_argument("--test", default="")
     ap.add_argument("--suite", default="")

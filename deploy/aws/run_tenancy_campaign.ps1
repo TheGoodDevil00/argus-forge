@@ -260,10 +260,17 @@ if ($Teardown) {
 if (-not $FreshRun) {
     $existingFinal = Get-CfFinalBundle $cfCfg
     if ($existingFinal -and $existingFinal.ready) {
-        Write-Host "[FOUND] Final campaign bundle already ready in Cloudflare KV ($($existingFinal.ts_utc))." -ForegroundColor Green
-        Save-FinalBundleLocally $existingFinal
-        Wait-And-VerifyZeroAwsResources
-        if ($existingFinal.status -eq "COMPLETED") { exit 0 } else { exit 1 }
+        if ($existingFinal.status -eq "COMPLETED") {
+            Write-Host "[FOUND] Completed campaign bundle ready in Cloudflare KV ($($existingFinal.ts_utc))." -ForegroundColor Green
+            Save-FinalBundleLocally $existingFinal
+            Wait-And-VerifyZeroAwsResources
+            exit 0
+        } else {
+            Write-Warning "Previous campaign ended with status=$($existingFinal.status) ($($existingFinal.ts_utc)). Saving partial bundle; pass -FreshRun to start a clean full campaign."
+            Save-FinalBundleLocally $existingFinal
+            Wait-And-VerifyZeroAwsResources
+            exit 1
+        }
     }
 }
 
@@ -288,6 +295,13 @@ if ($existingSut) {
 Write-Host "[PREFLIGHT] Verifying c7/m7 parity instance types and Docker images..." -ForegroundColor Cyan
 Write-Host "  SUT/LoadGen Parity: DB=$DbInstanceType (2 vCPU), Backend=$BackendInstanceType (2 vCPU), LoadGen=$LoadGenInstanceType (2 vCPU)" -ForegroundColor Gray
 Write-Host "  Controller Node   : $ControllerInstanceType (orchestration only)" -ForegroundColor Gray
+
+# Clear any previous Cloudflare KV campaign bundle/telemetry before starting a new run
+$publishPy = Join-Path $RepoRoot "benchmarks\tenancy\publish_summary.py"
+if (Test-Path $publishPy) {
+    $resetOut = Invoke-NativeQuiet { & python $publishPy --event reset }
+    if ($resetOut) { Write-Host ($resetOut -join "`n") -ForegroundColor DarkCyan }
+}
 
 foreach ($tag in @("parity", "tenancy")) {
     $null = Invoke-NativeQuiet { docker image inspect "argus-go-bench:$tag" }
