@@ -396,7 +396,8 @@ $startInv = Invoke-CtrlSsm -InstanceId $ctrlInstId -Commands @(
     "aws s3 cp s3://$ctrlBucketActual/ctrl/repo/ /opt/argus-ctrl/ --recursive --quiet",
     "find /opt/argus-ctrl -type f \( -name '*.sh' -o -name '*.py' -o -name '*.sql' -o -name '*.env' -o -name '*.js' \) -exec sed -i 's/\r$//' {} +",
     "chmod +x /opt/argus-ctrl/benchmarks/tenancy/remote_campaign_runner.py",
-    "cd /opt/argus-ctrl && setsid nohup $runnerCmd >/opt/argus-ctrl/runner.log 2>&1 < /dev/null &",
+    "systemctl reset-failed argus-tenancy-runner 2>/dev/null || true",
+    "systemd-run --unit=argus-tenancy-runner --working-directory=/opt/argus-ctrl /bin/bash -c `"exec $runnerCmd >/opt/argus-ctrl/runner.log 2>&1`"",
     "sleep 2",
     "pgrep -af remote_campaign_runner.py"
 ) -TimeoutSeconds 180
