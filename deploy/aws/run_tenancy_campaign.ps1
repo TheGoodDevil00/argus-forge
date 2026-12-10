@@ -349,13 +349,13 @@ $copyPaths = @(
 foreach ($rel in $copyPaths) {
     $src = Join-Path $RepoRoot $rel
     $dst = Join-Path $stage $rel
-    Write-Utf8File $dst (Get-Content -Raw $src)
+    Write-Utf8File $dst (Get-Content -Raw -Encoding UTF8 $src)
 }
 $srcRemote = Join-Path $RepoRoot "benchmarks\tenancy\remote"
 Get-ChildItem -Path $srcRemote -Recurse -File | ForEach-Object {
     $sub = $_.FullName.Substring($srcRemote.Length).TrimStart('\', '/')
     $dst = Join-Path $stage ("benchmarks\tenancy\remote\" + $sub)
-    Write-Utf8File $dst (Get-Content -Raw $_.FullName)
+    Write-Utf8File $dst (Get-Content -Raw -Encoding UTF8 $_.FullName)
 }
 aws s3 cp $stage "s3://$ctrlBucketActual/ctrl/repo/" --recursive --region $Region --profile $Profile --quiet
 Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue

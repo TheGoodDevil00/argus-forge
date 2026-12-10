@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet("up","profile","test","suite","calibrate","extend","status","collect","teardown")]
     [string]$Action = "status",
 
@@ -271,25 +271,29 @@ function Extend-AllFailsafes([hashtable]$Out, [double]$Hrs) {
 }
 
 function Invoke-TenancyTest {
-    param([hashtable]$Out, [string]$EntryId, [string]$ActualId = "", [int]$NOverride = 0)
+    param([hashtable]$Out, [string]$EntryId, [string]$ActualId = "", [int]$NOverride = 0, [int]$Attempt = 1)
     if (-not $ActualId) { $ActualId = $EntryId }
-    $st = Load-State
     $bucket = $Out["ArtifactBucketName"]
     $dbIp = $Out["DbPrivateIp"]
     $beIp = $Out["BackendPrivateIp"]
     $lgId = $Out["LoadGenInstanceId"]
     $runId = "$ActualId-" + (Get-Date).ToUniversalTime().ToString("yyyyMMddHHmmss")
     $testLocal = Join-Path $TempDir $ActualId
+    if ($Attempt -gt 1) {
+        Remove-Item $testLocal -Recurse -Force -ErrorAction SilentlyContinue
+        $null = Invoke-NativeQuiet { aws s3 rm "s3://$bucket/soak/tenancy/$ActualId/" --recursive --region $Region --profile $Profile --quiet }
+    }
     New-Item -ItemType Directory -Force -Path $testLocal | Out-Null
 
     # Resolve manifest + env via gen_matrix.py
     $pyArgs = @($GenMatrixPy, "--resolve-entry", $EntryId, "--new-id", $ActualId, "--state", $StatePath,
                 "--target-url", "http://${beIp}:9001", "--run-id", $runId, "--out-dir", $testLocal)
     if ($NOverride -gt 0) { $pyArgs += @("--n-override", "$NOverride") }
-    & python @pyArgs
+    & python @pyArgs | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Failed to resolve test entry $EntryId -> $ActualId" }
-    $manifest = Get-Content -Raw (Join-Path $testLocal "manifest.json") | ConvertFrom-Json
+    $manifest = Get-Content -Raw -Encoding UTF8 (Join-Path $testLocal "manifest.json") | ConvertFrom-Json
 
+    $st = Load-State
     if ($st.current_profile -ne $manifest.profile -or $st.current_image -ne $manifest.image) {
         Set-GoProfile $Out $manifest.profile $manifest.image
     }
@@ -330,9 +334,9 @@ function Invoke-TenancyTest {
             if ($fr.Status -ne "Success") { throw "Failed to arm fault $($f.kind) on $($f.host)" }
         }
 
-        # Launch k6 runner asynchronously
+        $preClean = if ($Attempt -gt 1) { "rm -rf /opt/k6/out/$ActualId && mkdir -p /opt/k6/out/$ActualId" } else { "rm -f /opt/k6/out/$ActualId/DONE" }
         $launch = Invoke-SsmShell -InstanceId $lgId -Commands @(
-            "rm -f /opt/k6/out/$ActualId/DONE",
+            $preClean,
             "setsid nohup bash /opt/argus/remote/run_test.sh $ActualId $($manifest.script) $bucket >/opt/k6/out/${ActualId}.runner.log 2>&1 < /dev/null &"
         ) -TimeoutSeconds 60
         if ($launch.Status -ne "Success") { throw "Failed to launch run_test.sh for $ActualId" }
@@ -360,7 +364,11 @@ function Invoke-TenancyTest {
 
         # Fetch start/end epochs from LoadGen for sampler slicing
         $ep = Invoke-SsmShell -InstanceId $lgId -Commands @("cat /opt/k6/out/$ActualId/start_epoch; echo '|'; cat /opt/k6/out/$ActualId/end_epoch") -TimeoutSeconds 60
+        if ($ep.Status -ne "Success") { throw "Failed fetching epochs for $ActualId ($($ep.Status)): $($ep.StandardErrorContent)" }
         $epParts = ($ep.StandardOutputContent -replace "`r","") -split "\|"
+        if ($epParts.Count -lt 2 -or [string]::IsNullOrWhiteSpace($epParts[0]) -or [string]::IsNullOrWhiteSpace($epParts[1])) {
+            throw "Invalid start/end epoch output for $ActualId`: '$($ep.StandardOutputContent)'"
+        }
         $sEp = [double]($epParts[0].Trim()) - 30.0
         $eEp = [double]($epParts[1].Trim()) + 90.0
 
@@ -402,9 +410,9 @@ function Invoke-TenancyTest {
     Write-Utf8File $vFile $vJson
     $verdict = $vJson | ConvertFrom-Json
 
-    $k6Exit = if (Test-Path (Join-Path $testLocal "exit_code")) { [int](Get-Content (Join-Path $testLocal "exit_code") -Raw).Trim() } else { 0 }
+    $k6Exit = if (Test-Path (Join-Path $testLocal "exit_code")) { [int](Get-Content -Encoding UTF8 (Join-Path $testLocal "exit_code") -Raw).Trim() } else { 0 }
     Append-Ledger ([pscustomobject]@{
-        id = $ActualId; attempt = 1; start_utc = $startUtc; end_utc = (Get-Date).ToUniversalTime().ToString("o")
+        id = $ActualId; attempt = $Attempt; start_utc = $startUtc; end_utc = (Get-Date).ToUniversalTime().ToString("o")
         profile = $manifest.profile; image = $manifest.image; k6_exit = $k6Exit
         verdict = $verdict.verdict; invalid_reasons = $verdict.invalid_reasons
         failed_criteria = $verdict.failed_criteria; artifacts_dir = "temp/tenancy/$ActualId"
@@ -420,11 +428,14 @@ function Invoke-TenancyTest {
 }
 
 function Invoke-TestWithRetry([hashtable]$Out, [string]$EntryId, [string]$ActualId = "", [int]$NOverride = 0) {
-    $v = Invoke-TenancyTest -Out $Out -EntryId $EntryId -ActualId $ActualId -NOverride $NOverride
+    $v = Invoke-TenancyTest -Out $Out -EntryId $EntryId -ActualId $ActualId -NOverride $NOverride -Attempt 1
+    $att = 1
     if ($v.verdict -eq "INVALID") {
         Write-Warning "$EntryId was INVALID ($($v.invalid_reasons -join '; ')); re-running once automatically..."
-        $v = Invoke-TenancyTest -Out $Out -EntryId $EntryId -ActualId $ActualId -NOverride $NOverride
+        $att = 2
+        $v = Invoke-TenancyTest -Out $Out -EntryId $EntryId -ActualId $ActualId -NOverride $NOverride -Attempt 2
     }
+    $v | Add-Member -NotePropertyName "_attempt" -NotePropertyValue $att -Force
     return $v
 }
 
@@ -491,10 +502,10 @@ switch ($Action) {
         Get-ChildItem -Path $srcRemote -Recurse -File | ForEach-Object {
             $rel = $_.FullName.Substring($srcRemote.Length).TrimStart('\','/')
             $dst = Join-Path $stage $rel
-            Write-Utf8File $dst (Get-Content -Raw $_.FullName)
+            Write-Utf8File $dst (Get-Content -Raw -Encoding UTF8 $_.FullName)
         }
-        Write-Utf8File (Join-Path $stage "k6\tenancy_bench.js") (Get-Content -Raw (Join-Path $RepoRoot "benchmarks\k6\tenancy_bench.js"))
-        Write-Utf8File (Join-Path $stage "k6\orders_bench.js") (Get-Content -Raw (Join-Path $RepoRoot "benchmarks\k6\orders_bench.js"))
+        Write-Utf8File (Join-Path $stage "k6\tenancy_bench.js") (Get-Content -Raw -Encoding UTF8 (Join-Path $RepoRoot "benchmarks\k6\tenancy_bench.js"))
+        Write-Utf8File (Join-Path $stage "k6\orders_bench.js") (Get-Content -Raw -Encoding UTF8 (Join-Path $RepoRoot "benchmarks\k6\orders_bench.js"))
         aws s3 cp $stage "s3://$bucket/tenancy/remote/" --recursive --region $Region --profile $Profile --quiet
         Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 
@@ -529,10 +540,11 @@ switch ($Action) {
         Write-Host (Invoke-Remote -Out $out -Node db -Script "db_bootstrap.sh" -TimeoutSeconds 600)
 
         Write-Host "[UP] Pulling k6 on LoadGen..." -ForegroundColor Cyan
-        $null = Invoke-SsmShell -InstanceId $out["LoadGenInstanceId"] -Commands @(
+        $k6Pull = Invoke-SsmShell -InstanceId $out["LoadGenInstanceId"] -Commands @(
             "if ! docker image inspect grafana/k6:2.4.0 >/dev/null 2>&1; then docker pull grafana/k6:2.4.0 >/dev/null; fi",
             "mkdir -p /opt/k6/tests /opt/k6/out"
         ) -TimeoutSeconds 300
+        if ($k6Pull.Status -ne "Success") { throw "Failed pulling k6 on LoadGen: $($k6Pull.StandardErrorContent)" }
 
         $st = Load-State
         $st.stack = $StackName; $st.bucket = $bucket
@@ -558,8 +570,7 @@ switch ($Action) {
     "suite" {
         if ($Suite -notin @("A","B","C","D","E")) { throw "Specify -Suite A|B|C|D|E" }
         $out = Get-StackOutputs
-        $matrix = Get-Content -Raw $MatrixPath | ConvertFrom-Json
-        $st = Load-State
+        $matrix = Get-Content -Raw -Encoding UTF8 $MatrixPath | ConvertFrom-Json
         Publish-Telemetry -EventKind "session" -SuiteName $Suite -Note "Suite $Suite started"
 
         if ($Suite -eq "A") {
@@ -575,6 +586,7 @@ switch ($Action) {
             $deltaPct = [math]::Abs($med2 - $med1) / $med1 * 100.0
             Write-Host "[GATE G-PARITY-1] A01_med=$([math]::Round($med1,1)) A02_med=$([math]::Round($med2,1)) delta=$([math]::Round($deltaPct,2))%" -ForegroundColor Cyan
             if ($deltaPct -gt 3.0) { throw "G-PARITY-1 FAILED (delta > 3%). STOP and investigate P0 regression." }
+            $st = Load-State
             $st.C = [math]::Round($C, 1)
             $st.R_HIGH = [int]([math]::Round(($C * 0.5) / 100.0) * 100)
             $st.R_LOW = [int]([math]::Round(($C * 0.2) / 100.0) * 100)
@@ -583,7 +595,8 @@ switch ($Action) {
             $v3 = Invoke-TestWithRetry -Out $out -EntryId "A03"
             if ($v3.verdict -ne "PASS") {
                 Write-Warning "A03 failed G-PARITY-3; re-running once..."
-                $null = Invoke-TenancyTest -Out $out -EntryId "A03"
+                $nextAtt = if ($v3._attempt) { [int]$v3._attempt + 1 } else { 2 }
+                $null = Invoke-TenancyTest -Out $out -EntryId "A03" -Attempt $nextAtt
             }
             foreach ($e in ($matrix | Where-Object { $_.suite -eq "A" -and $_.id -like "E1*" })) {
                 $null = Invoke-TestWithRetry -Out $out -EntryId $e.id
@@ -603,7 +616,9 @@ switch ($Action) {
             if ($Npass -eq 0) {
                 foreach ($n in @(10,20,30)) {
                     $v = Invoke-TestWithRetry -Out $out -EntryId "E2F-TEMPLATE" -ActualId ("E2F-N{0:000}" -f $n) -NOverride $n
-                    if ($v.verdict -eq "PASS") { $Npass = $n } else { $Nfail = $n; $failVerdict = $v; break }
+                    if ($v.verdict -eq "PASS") { $Npass = $n }
+                    elseif ($v.verdict -eq "FAIL") { $Nfail = $n; $failVerdict = $v; break }
+                    else { throw "Fine step E2F-N$('{0:000}' -f $n) INVALID twice." }
                 }
             }
             while (($Nfail - $Npass) -gt 10) {
@@ -611,14 +626,20 @@ switch ($Action) {
                 if ($mid -le $Npass) { $mid = $Npass + 10 }
                 if ($mid -ge $Nfail) { break }
                 $v = Invoke-TestWithRetry -Out $out -EntryId "E2F-TEMPLATE" -ActualId ("E2F-N{0:000}" -f $mid) -NOverride $mid
-                if ($v.verdict -eq "PASS") { $Npass = $mid } else { $Nfail = $mid; $failVerdict = $v }
+                if ($v.verdict -eq "PASS") { $Npass = $mid }
+                elseif ($v.verdict -eq "FAIL") { $Nfail = $mid; $failVerdict = $v }
+                else { throw "Bisect step E2F-N$('{0:000}' -f $mid) INVALID twice." }
             }
+            if ($Npass -le 0) { throw "Capacity < 10 tenants (Npass=0); cannot run confirmation." }
             $retries = 0; $vc = $null
             do {
                 $vc = Invoke-TestWithRetry -Out $out -EntryId "E2C-TEMPLATE" -ActualId ("E2C-N{0:000}" -f $Npass) -NOverride $Npass
-                if ($vc.verdict -ne "PASS") { $Npass -= 10; $retries++ }
-            } while ($vc.verdict -ne "PASS" -and $retries -le 2 -and $Npass -gt 0)
+                if ($vc.verdict -eq "PASS") { break }
+                elseif ($vc.verdict -eq "FAIL") { $Npass -= 10; $retries++ }
+                else { throw "Confirmation step E2C-N$('{0:000}' -f $Npass) INVALID twice." }
+            } while ($retries -le 2 -and $Npass -gt 0)
             if ($vc.verdict -ne "PASS") { throw "Capacity unstable after 2 confirmation retries. STOP." }
+            $st = Load-State
             $st.N_CAP = $Npass; $st.R_CAP = 25 * $Npass
             $st.limiting_criterion = if ($failVerdict -and $failVerdict.failed_criteria.Count -gt 0) { $failVerdict.failed_criteria[0] } else { "unknown" }
             Save-State $st

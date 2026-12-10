@@ -13,6 +13,7 @@ import datetime
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -682,7 +683,9 @@ class RemoteCampaignRunner:
         log(f"[TEARDOWN] {reason} -> NonTerminatedSUT='{rem_inst}'")
         self._publish("teardown", note=f"{reason}; NonTerminatedSUT={rem_inst}")
 
-    def run_test(self, out: Dict[str, str], entry_id: str, actual_id: str = "", n_override: int = 0) -> Dict[str, Any]:
+    def run_test(
+        self, out: Dict[str, str], entry_id: str, actual_id: str = "", n_override: int = 0, attempt: int = 1
+    ) -> Dict[str, Any]:
         actual = actual_id or entry_id
         st = load_state(self.cfg.stack_name)
         bucket = out["ArtifactBucketName"]
@@ -691,6 +694,9 @@ class RemoteCampaignRunner:
         lg_id = out["LoadGenInstanceId"]
         run_id = f"{actual}-{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d%H%M%S')}"
         test_local = TEMP_DIR / actual
+        if attempt > 1:
+            shutil.rmtree(test_local, ignore_errors=True)
+            self.aws.aws(["s3", "rm", f"s3://{bucket}/soak/tenancy/{actual}/", "--recursive", "--quiet"], check=False, timeout=120)
         test_local.mkdir(parents=True, exist_ok=True)
 
         cmd = [
@@ -760,10 +766,11 @@ class RemoteCampaignRunner:
                 if fr.get("Status") != "Success":
                     raise CampaignError(f"Failed arming fault {fault['kind']} on {fault['host']}")
 
+            pre_clean = f"rm -rf /opt/k6/out/{actual} && mkdir -p /opt/k6/out/{actual}" if attempt > 1 else f"rm -f /opt/k6/out/{actual}/DONE"
             launch = self.aws.ssm_shell(
                 lg_id,
                 [
-                    f"rm -f /opt/k6/out/{actual}/DONE",
+                    pre_clean,
                     f"setsid nohup bash /opt/argus/remote/run_test.sh {actual} {script} {bucket} "
                     f">/opt/k6/out/{actual}.runner.log 2>&1 < /dev/null &",
                 ],
@@ -797,9 +804,16 @@ class RemoteCampaignRunner:
             ep = self.aws.ssm_shell(
                 lg_id, [f"cat /opt/k6/out/{actual}/start_epoch; echo '|'; cat /opt/k6/out/{actual}/end_epoch"], timeout_seconds=60
             )
+            if ep.get("Status") != "Success":
+                raise CampaignError(f"Failed fetching epochs for {actual}: {ep}")
             ep_parts = ep.get("StandardOutputContent", "").replace("\r", "").split("|")
-            s_ep = float(ep_parts[0].strip()) - 30.0
-            e_ep = float(ep_parts[1].strip()) + 90.0
+            if len(ep_parts) < 2 or not ep_parts[0].strip() or not ep_parts[1].strip():
+                raise CampaignError(f"Invalid start/end epoch output for {actual}: {ep.get('StandardOutputContent')!r}")
+            try:
+                s_ep = float(ep_parts[0].strip()) - 30.0
+                e_ep = float(ep_parts[1].strip()) + 90.0
+            except ValueError as exc:
+                raise CampaignError(f"Unparseable start/end epoch output for {actual}: {ep_parts!r}") from exc
 
             match_flag = "1" if manifest.get("audit_tenant_match") else "0"
             self._invoke_remote(out, "db", "audit_db.sh", [actual, bucket, match_flag], timeout_seconds=300)
@@ -851,7 +865,7 @@ class RemoteCampaignRunner:
 
         append_ledger({
             "id": actual,
-            "attempt": 1,
+            "attempt": attempt,
             "start_utc": start_utc,
             "end_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "profile": manifest["profile"],
@@ -878,10 +892,13 @@ class RemoteCampaignRunner:
         return verdict
 
     def run_test_with_retry(self, out: Dict[str, str], entry_id: str, actual_id: str = "", n_override: int = 0) -> Dict[str, Any]:
-        v = self.run_test(out, entry_id, actual_id, n_override)
+        v = self.run_test(out, entry_id, actual_id, n_override, attempt=1)
+        att = 1
         if v.get("verdict") == "INVALID":
             log(f"[WARN] {entry_id} was INVALID ({v.get('invalid_reasons')}); re-running once...")
-            v = self.run_test(out, entry_id, actual_id, n_override)
+            att = 2
+            v = self.run_test(out, entry_id, actual_id, n_override, attempt=2)
+        v["_attempt"] = att
         return v
 
     def _run_suite_a(self, out: Dict[str, str], matrix: List[Dict[str, Any]]) -> None:
@@ -922,7 +939,7 @@ class RemoteCampaignRunner:
             v3 = self.run_test_with_retry(out, "A03")
             if v3.get("verdict") != "PASS":
                 log("[WARN] A03 failed G-PARITY-3; re-running once...")
-                self.run_test(out, "A03")
+                self.run_test(out, "A03", attempt=int(v3.get("_attempt", 1)) + 1)
         else:
             log("[SKIP] A03 already completed on resume.")
 
@@ -955,9 +972,11 @@ class RemoteCampaignRunner:
                 v = self.run_test_with_retry(out, "E2F-TEMPLATE", f"E2F-N{n:03d}", n)
                 if v.get("verdict") == "PASS":
                     n_pass = n
-                else:
+                elif v.get("verdict") == "FAIL":
                     n_fail, fail_verdict = n, v
                     break
+                else:
+                    raise CampaignError(f"Fine step E2F-N{n:03d} INVALID twice.")
 
         while (n_fail - n_pass) > 10:
             mid = n_pass + int(round((n_fail - n_pass) / 20.0) * 10)
@@ -968,8 +987,13 @@ class RemoteCampaignRunner:
             v = self.run_test_with_retry(out, "E2F-TEMPLATE", f"E2F-N{mid:03d}", mid)
             if v.get("verdict") == "PASS":
                 n_pass = mid
-            else:
+            elif v.get("verdict") == "FAIL":
                 n_fail, fail_verdict = mid, v
+            else:
+                raise CampaignError(f"Bisect step E2F-N{mid:03d} INVALID twice.")
+
+        if n_pass <= 0:
+            raise CampaignError("Capacity < 10 tenants (n_pass=0); cannot run confirmation.")
 
         retries = 0
         vc: Dict[str, Any] = {}
@@ -977,6 +1001,8 @@ class RemoteCampaignRunner:
             vc = self.run_test_with_retry(out, "E2C-TEMPLATE", f"E2C-N{n_pass:03d}", n_pass)
             if vc.get("verdict") == "PASS":
                 break
+            if vc.get("verdict") != "FAIL":
+                raise CampaignError(f"Confirmation step E2C-N{n_pass:03d} INVALID twice.")
             n_pass -= 10
             retries += 1
             if retries > 2 or n_pass <= 0:

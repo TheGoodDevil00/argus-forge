@@ -136,6 +136,83 @@ class TestRemoteCampaignRunner(unittest.TestCase):
             self.assertTrue(any("delete-stack" in c and "argus-go-tenancy-ctrl" in c for c in aws.calls))
             popen_mock.assert_called_once()
 
+    def test_suite_b_rejects_invalid_and_zero_npass(self):
+        cfg = R.CampaignConfig(suites=("B",), self_teardown=False)
+        runner = R.RemoteCampaignRunner(cfg, aws_cli=FakeAws())
+
+        # Case 1: N=40 FAIL, fine N=10 INVALID -> must raise CampaignError instead of treating INVALID as FAIL
+        calls = []
+
+        def fake_fine_invalid(out, entry_id, actual_id="", n_override=0):
+            calls.append((entry_id, actual_id, n_override))
+            if entry_id == "E2-N040":
+                return {"verdict": "FAIL", "failed_criteria": ["w_p99"]}
+            return {"verdict": "INVALID", "invalid_reasons": ["loadgen"]}
+
+        runner.run_test_with_retry = fake_fine_invalid
+        with self.assertRaises(R.CampaignError) as ctx:
+            runner._run_suite_b(runner.aws.get_stack_outputs("argus-go-tenancy"))
+        self.assertIn("INVALID", str(ctx.exception))
+
+        # Case 2: N=40 FAIL, fine N=10 FAIL -> n_pass stays 0 -> must refuse confirmation (never run E2C with n_override=0)
+        seen_e2c = []
+
+        def fake_all_fail(out, entry_id, actual_id="", n_override=0):
+            if entry_id == "E2C-TEMPLATE":
+                seen_e2c.append((actual_id, n_override))
+            return {"verdict": "FAIL", "failed_criteria": ["w_p99"]}
+
+        runner.run_test_with_retry = fake_all_fail
+        with self.assertRaises(R.CampaignError) as ctx2:
+            runner._run_suite_b(runner.aws.get_stack_outputs("argus-go-tenancy"))
+        self.assertIn("n_pass=0", str(ctx2.exception))
+        self.assertEqual(seen_e2c, [])
+
+        # Case 3: Bisect step returns INVALID -> must raise CampaignError
+        def fake_bisect_invalid(out, entry_id, actual_id="", n_override=0):
+            if entry_id == "E2-N040":
+                return {"verdict": "PASS"}
+            if entry_id == "E2-N080":
+                return {"verdict": "FAIL", "failed_criteria": ["w_p99"]}
+            return {"verdict": "INVALID", "invalid_reasons": ["noise"]}
+
+        runner.run_test_with_retry = fake_bisect_invalid
+        with self.assertRaises(R.CampaignError) as ctx3:
+            runner._run_suite_b(runner.aws.get_stack_outputs("argus-go-tenancy"))
+        self.assertIn("Bisect", str(ctx3.exception))
+
+        # Case 4: Confirmation step returns INVALID -> must raise CampaignError
+        def fake_confirm_invalid(out, entry_id, actual_id="", n_override=0):
+            if entry_id == "E2-N040":
+                return {"verdict": "PASS"}
+            if entry_id == "E2-N080":
+                return {"verdict": "FAIL", "failed_criteria": ["w_p99"]}
+            if entry_id == "E2F-TEMPLATE":
+                return {"verdict": "FAIL", "failed_criteria": ["w_p99"]}
+            return {"verdict": "INVALID", "invalid_reasons": ["drift"]}
+
+        runner.run_test_with_retry = fake_confirm_invalid
+        with self.assertRaises(R.CampaignError) as ctx4:
+            runner._run_suite_b(runner.aws.get_stack_outputs("argus-go-tenancy"))
+        self.assertIn("Confirmation", str(ctx4.exception))
+
+    def test_retry_tracks_attempt_and_cleans_stale_artifacts(self):
+        cfg = R.CampaignConfig(suites=("A",), self_teardown=False)
+        runner = R.RemoteCampaignRunner(cfg, aws_cli=FakeAws())
+        recorded = []
+
+        def fake_run_test(out, entry_id, actual_id="", n_override=0, attempt=1):
+            recorded.append((entry_id, attempt))
+            if attempt == 1:
+                return {"verdict": "INVALID", "invalid_reasons": ["noise"]}
+            return {"verdict": "PASS"}
+
+        runner.run_test = fake_run_test
+        v = runner.run_test_with_retry(runner.aws.get_stack_outputs("argus-go-tenancy"), "E1-N0001")
+        self.assertEqual(recorded, [("E1-N0001", 1), ("E1-N0001", 2)])
+        self.assertEqual(v["verdict"], "PASS")
+        self.assertEqual(v["_attempt"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
