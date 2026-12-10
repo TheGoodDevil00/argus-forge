@@ -20,7 +20,7 @@ while true; do
   CT=$(docker inspect -f '{{.RestartCount}} {{.State.OOMKilled}} {{.State.Running}}' argus-go 2>/dev/null | jq -R -c . ); [ -z "$CT" ] && CT=null
   echo "{\"ts\":$TS,\"host\":\"backend\",\"cpu\":$VM,\"mem\":$MEM,\"io\":$IO,\"go\":{\"pid\":$PID,\"rss_kb\":$RSS,\"threads\":$THR,\"fds\":$FDS},\"socks\":{\"est_9001\":$S9001,\"est_6432\":$S6432,\"timewait\":$TW},\"net\":{${NET}},\"runtime\":$RT,\"container\":$CT}" >> $OUT
   if [ $((i % 2)) -eq 0 ]; then
-    TJ=$(curl -fsS -m 3 'http://127.0.0.1:9001/admin/tenant-stats?min_req=1' 2>/dev/null)
+    TJ=$(curl -fsS -m 10 'http://127.0.0.1:9001/admin/tenant-stats?min_req=1' 2>/dev/null)
     [ -n "$TJ" ] && echo "{\"ts\":$TS,\"stats\":$TJ}" >> $TSO
   fi
   i=$((i+1))

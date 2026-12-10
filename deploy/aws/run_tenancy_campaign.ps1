@@ -94,6 +94,9 @@ function Save-FinalBundleLocally($bundle) {
     if ($bundle.ledger_jsonl) {
         Write-Utf8File (Join-Path $TempDir "ledger.jsonl") $bundle.ledger_jsonl
     }
+    if ($bundle.runner_log_tail) {
+        Write-Utf8File (Join-Path $TempDir "remote_runner.log") $bundle.runner_log_tail
+    }
     if ($bundle.verdicts) {
         foreach ($prop in $bundle.verdicts.PSObject.Properties) {
             $vd = Join-Path $TempDir $prop.Name

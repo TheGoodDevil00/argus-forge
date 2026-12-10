@@ -818,7 +818,7 @@ class RemoteCampaignRunner:
                         f"python3 /opt/argus/remote/slice_jsonl.py /var/log/argus/{fn} /tmp/{actual}_{fn} {s_ep} {e_ep}",
                         f"aws s3 cp /tmp/{actual}_{fn} s3://{bucket}/soak/tenancy/{actual}/{fn} --quiet && rm -f /tmp/{actual}_{fn}",
                     ],
-                    timeout_seconds=120,
+                    timeout_seconds=240,
                 )
             for fault in manifest.get("faults") or []:
                 fnid = self._node_id(out, fault["host"])
@@ -1020,6 +1020,12 @@ class RemoteCampaignRunner:
             for vf in sorted(TEMP_DIR.glob("*/verdict.json")):
                 verdicts[vf.parent.name] = load_json(vf, {})
 
+        runner_log_path = ROOT / "runner.log"
+        runner_log_tail = ""
+        if runner_log_path.exists():
+            lines = runner_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            runner_log_tail = "\n".join(lines[-120:])
+
         bundle = {
             "status": status,
             "parity_instances": dict(PARITY_INSTANCE_TYPES),
@@ -1029,6 +1035,7 @@ class RemoteCampaignRunner:
             "results_files": results_files,
             "verdicts": verdicts,
             "progress": self.prog,
+            "runner_log_tail": runner_log_tail,
         }
         bundle_path = TEMP_DIR / "final_bundle.json"
         save_json(bundle_path, bundle)

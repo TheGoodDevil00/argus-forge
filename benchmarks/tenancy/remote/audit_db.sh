@@ -27,10 +27,25 @@ SQL="SELECT json_build_object(
   'fsync', current_setting('fsync')
 );"
 
-PG_JSON=$(docker exec argus-postgres psql -U argus -d argus_forge -X -q -t -A -c "$SQL" | tr -d '\n')
-MP_JSON=$(curl -fsS -m 5 http://127.0.0.1:8025/api/v1/info 2>/dev/null || echo 'null')
-CT_JSON=$(docker inspect -f '{{.Name}} {{.RestartCount}} {{.State.OOMKilled}} {{.State.Running}}' argus-postgres argus-pgbouncer argus-mailpit 2>/dev/null | jq -R -s -c 'split("\n")|map(select(length>0))')
-jq -n --argjson pg "$PG_JSON" --argjson mp "$MP_JSON" --argjson ct "$CT_JSON" \
-  '{pg:$pg, mailpit:$mp, containers:$ct}' > "$OUT"
+TMPD=$(mktemp -d)
+trap 'rm -rf "$TMPD"' EXIT
+docker exec argus-postgres psql -U argus -d argus_forge -X -q -t -A -c "$SQL" | tr -d '\n' > "$TMPD/pg.json"
+curl -fsS -m 5 http://127.0.0.1:8025/api/v1/info > "$TMPD/mp.json" 2>/dev/null || echo 'null' > "$TMPD/mp.json"
+docker inspect -f '{{.Name}} {{.RestartCount}} {{.State.OOMKilled}} {{.State.Running}}' argus-postgres argus-pgbouncer argus-mailpit 2>/dev/null | jq -R -s -c 'split("\n")|map(select(length>0))' > "$TMPD/ct.json"
+python3 - "$TMPD" "$OUT" <<'PYEOF'
+import json, os, sys
+tmpd, out_path = sys.argv[1], sys.argv[2]
+def rj(name):
+    with open(os.path.join(tmpd, name), encoding="utf-8", errors="replace") as f:
+        s = f.read().strip()
+    if not s:
+        return None
+    try:
+        return json.loads(s)
+    except json.JSONDecodeError:
+        return None
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump({"pg": rj("pg.json"), "mailpit": rj("mp.json"), "containers": rj("ct.json")}, f)
+PYEOF
 aws s3 cp "$OUT" "s3://${BUCKET}/soak/tenancy/${TID}/audit_db.json" --quiet
 echo "AUDIT_DB_DONE $TID orders=$(jq -r '.pg.orders_count' $OUT) mismatch=$(jq -r '.pg.tenant_mismatch' $OUT)"
