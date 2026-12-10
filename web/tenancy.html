@@ -40,10 +40,12 @@
         </div>
         <div class="topbar-actions">
           <span class="chip chip-status" id="statusChip" data-status="unknown">
-            <span class="dot" aria-hidden="true"></span><span id="statusChipText">IDLE</span>
+            <span class="dot" data-status="unknown" id="statusDot" aria-hidden="true"></span>
+            <span id="statusChipText">IDLE</span>
           </span>
+          <button class="btn btn-quiet" id="themeBtn" type="button" title="Toggle light/dark theme">Theme</button>
           <button class="btn btn-quiet" id="refreshBtn" type="button">Refresh now</button>
-          <label class="switch" style="margin-left:6px">
+          <label class="switch" style="margin-left:4px">
             <input id="autoRefresh" type="checkbox" checked>
             <span class="switch-track" aria-hidden="true"></span>
             <span class="switch-text">Auto 60s</span>
@@ -65,7 +67,7 @@
         <article class="kpi">
           <p class="kpi-label">Live CPU (BE / DB)</p>
           <p class="kpi-value" id="kpiCpu">—</p>
-          <p class="kpi-foot" id="kpiCpuFoot">LG CPU: — | PgB wait: —</p>
+          <p class="kpi-foot" id="kpiCpuFoot">LG CPU: — · PgB wait: —</p>
         </article>
         <article class="kpi">
           <p class="kpi-label">Outbox backlog</p>
@@ -79,21 +81,32 @@
           <div><p class="eyebrow">30-minute rollups &amp; test completions</p><h2>CPU &amp; Write p99 trend</h2></div>
           <span class="muted mono" id="timelineCount">0 points</span>
         </div>
-        <div id="trendChart" style="width:100%;min-height:220px;overflow-x:auto"></div>
+        <div id="trendChart" class="tenancy-chart"></div>
       </section>
 
       <section class="card" id="verdicts" style="margin-top:20px">
         <div class="card-head">
           <div><p class="eyebrow">Suites A–E</p><h2>Completed test verdicts</h2></div>
-          <span class="muted mono" id="verdictCount">0 tests</span>
+          <div class="verdict-tools">
+            <div class="verdict-filters" id="verdictFilters" role="tablist" aria-label="Filter verdicts">
+              <button class="btn btn-small is-active" type="button" data-filter="ALL">All</button>
+              <button class="btn btn-small" type="button" data-filter="A">A</button>
+              <button class="btn btn-small" type="button" data-filter="B">B</button>
+              <button class="btn btn-small" type="button" data-filter="C">C</button>
+              <button class="btn btn-small" type="button" data-filter="D">D</button>
+              <button class="btn btn-small" type="button" data-filter="E">E</button>
+              <button class="btn btn-small" type="button" data-filter="ISSUES">Issues</button>
+            </div>
+            <span class="muted mono" id="verdictCount">0 tests</span>
+          </div>
         </div>
-        <div class="table-wrap">
-          <table class="table">
+        <div class="table-wrap table-wrap-tall">
+          <table class="data-table tenancy-table">
             <thead>
               <tr>
-                <th>Test</th><th>Profile</th><th>Verdict</th><th>Write RPS</th>
-                <th>W p99 (ms)</th><th>R p99 (ms)</th><th>BE CPU%</th><th>DB CPU%</th>
-                <th>IOPS p95</th><th>PgB wait</th><th>Notes / Failed</th>
+                <th>Test</th><th>Profile</th><th>Verdict</th><th class="th-num">Write RPS</th>
+                <th class="th-num">W p99</th><th class="th-num">R p99</th><th class="th-num">BE CPU</th><th class="th-num">DB CPU</th>
+                <th class="th-num">IOPS p95</th><th class="th-num">PgB Wait</th><th>Notes / Failure</th>
               </tr>
             </thead>
             <tbody id="verdictsBody"><tr><td colspan="11" class="empty-inline">No completed tests yet.</td></tr></tbody>
@@ -104,13 +117,14 @@
       <section class="card" id="checkpoints" style="margin-top:20px">
         <div class="card-head">
           <div><p class="eyebrow">Live push log</p><h2>Recent checkpoints &amp; events</h2></div>
+          <span class="muted mono" id="eventsCount">0 events</span>
         </div>
-        <div class="table-wrap">
-          <table class="table">
+        <div class="table-wrap table-wrap-tall">
+          <table class="data-table tenancy-table">
             <thead>
               <tr>
-                <th>UTC</th><th>Kind</th><th>Test</th><th>BE / DB / LG CPU%</th>
-                <th>Go RSS / GR</th><th>DB IOPS / PgB</th><th>Outbox (pend / age)</th><th>Detail</th>
+                <th>Local Time</th><th>Kind</th><th>Test</th><th class="th-num">BE / DB / LG CPU</th>
+                <th class="th-num">Go RSS / GR</th><th class="th-num">DB IOPS / PgB</th><th class="th-num">Outbox (Pend / Age)</th><th>Detail</th>
               </tr>
             </thead>
             <tbody id="checkpointsBody"><tr><td colspan="8" class="empty-inline">No checkpoints received yet.</td></tr></tbody>

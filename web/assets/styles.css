@@ -434,5 +434,15 @@ dialog::backdrop { background: rgba(10, 12, 14, 0.48); backdrop-filter: blur(2px
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
 
+/* Tenancy Monitor refinements -------------------------------------------- */
+.tenancy-chart { width: 100%; min-height: 220px; overflow-x: auto; }
+.tenancy-chart svg { display: block; width: 100%; min-width: 560px; height: auto; }
+.tenancy-table .th-num, .tenancy-table td.num { text-align: right; }
+.tenancy-table th, .tenancy-table td { padding: 9px 13px; }
+.tenancy-table td.notes-cell { max-width: 280px; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; color: var(--ink-soft); }
+.verdict-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.verdict-filters { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.verdict-filters .btn.is-active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+
 
 
