@@ -548,6 +548,11 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 			log.Fatal(err)
 		}
 	}
+	if tcfg.MultiTenant {
+		if err := ensureTenancyIndexes(ctx, engine); err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	smtpCfg := mail.DefaultSmtpSettings(smtpHost, smtpPort)
 	smtpCfg.StartTLS = false
@@ -594,6 +599,7 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 		log.Fatal(err)
 	}
 	_ = mailQueue.RegisterWithRelay(relay)
+	var outboxPruned atomic.Int64
 	if enableRelay {
 		if err := relay.Start(ctx); err != nil {
 			log.Fatal(err)
@@ -603,14 +609,23 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 		pruneStop := make(chan struct{})
 		defer close(pruneStop)
 		go func() {
-			ticker := time.NewTicker(15 * time.Second)
+			ticker := time.NewTicker(5 * time.Second)
 			defer ticker.Stop()
 			for {
 				select {
 				case <-pruneStop:
 					return
 				case <-ticker.C:
-					_, _ = relay.CleanupSent(context.Background(), 60.0, 1000)
+					for i := 0; i < 10; i++ {
+						pCtx, pCancel := context.WithTimeout(context.Background(), 10*time.Second)
+						n, err := relay.CleanupSent(pCtx, 60.0, 5000)
+						pCancel()
+						outboxPruned.Add(n)
+						if err != nil || n < 5000 {
+							break
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
 				}
 			}
 		}()
@@ -714,6 +729,14 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 			tstats.reset()
 		}
 		purgeLogReset()
+		// Best-effort clear of Mailpit between reset tests so message store stays lean.
+		mpCtx, mpCancel := context.WithTimeout(r.Context(), 2*time.Second)
+		if mpReq, mpErr := http.NewRequestWithContext(mpCtx, http.MethodDelete, fmt.Sprintf("http://%s:8025/api/v1/messages", smtpHost), nil); mpErr == nil {
+			if mpResp, doErr := http.DefaultClient.Do(mpReq); doErr == nil {
+				_ = mpResp.Body.Close()
+			}
+		}
+		mpCancel()
 		writeRawJSON(w, r, http.StatusOK, []byte(`{"ok":true}`))
 	})
 	mux.HandleFunc("POST /orders", func(w http.ResponseWriter, r *http.Request) {
@@ -860,7 +883,8 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 
 	registerTenancyRoutes(mux, tenancyDeps{
 		cfg: tcfg, engine: engine, gov: gov, stats: tstats, limiter: limiter, batcher: batcher,
-		idemPruned: &idemPruned, writeJSON: writeJSON, writeErr: writeArgusError,
+		relay: relay, transport: transport, idemPruned: &idemPruned, outboxPruned: &outboxPruned,
+		writeJSON: writeJSON, writeErr: writeArgusError,
 	})
 	var handler http.Handler = mux
 	if tstats != nil {

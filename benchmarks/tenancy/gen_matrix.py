@@ -284,7 +284,7 @@ def build_matrix():
         ("E8-F3-PGPAUSE", "db", "pg_pause", 20),
         ("E8-F4-DELAY", "backend", "net_delay", 120),
         ("E8-F5-LOSS", "backend", "net_loss", 120),
-        ("E8-F6-SMTP", "db", "smtp_stop", 120),
+        ("E8-F6-SMTP", "backend", "smtp_stop", 120),
         ("E8-F7-GOKILL", "backend", "go_kill", 0),
         ("E8-F8-DISK", "db", "disk", 120),
         ("E8-F9-CPU", "backend", "cpu", 120),

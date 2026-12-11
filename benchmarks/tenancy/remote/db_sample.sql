@@ -11,7 +11,7 @@ SELECT json_build_object(
  'tables', (SELECT json_object_agg(relname, json_build_object('live', n_live_tup, 'dead', n_dead_tup,
           'size', pg_total_relation_size(relid), 'autovac', autovacuum_count, 'autoanalyze', autoanalyze_count))
           FROM pg_stat_user_tables WHERE relname IN ('hetzner_bench_orders', 'argus_idempotency_keys', 'argus_outbox_events')),
- 'outbox', (SELECT COALESCE(json_object_agg(status, c), '{}'::json) FROM (SELECT status, count(*) c FROM argus_outbox_events GROUP BY status) o),
+ 'outbox', (SELECT COALESCE(json_object_agg(status, c), '{}'::json) FROM (SELECT status, count(*) c FROM argus_outbox_events WHERE status IN ('PENDING', 'PROCESSING') GROUP BY status) o),
  'outbox_oldest_pending_s', (SELECT EXTRACT(EPOCH FROM now() - min(created_at)) FROM argus_outbox_events WHERE status IN ('PENDING', 'PROCESSING')),
  'outbox_tenants', (SELECT COALESCE(json_object_agg(t, json_build_object('n', n, 'age_s', age)), '{}'::json) FROM (
           SELECT split_part(correlation_id, ':', 1) AS t, count(*) AS n, EXTRACT(EPOCH FROM now() - min(created_at)) AS age

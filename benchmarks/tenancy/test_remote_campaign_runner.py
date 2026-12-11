@@ -213,6 +213,86 @@ class TestRemoteCampaignRunner(unittest.TestCase):
         self.assertEqual(v["verdict"], "PASS")
         self.assertEqual(v["_attempt"], 2)
 
+    def test_aws_retries_transient_error_and_stops_on_permanent(self):
+        attempts = []
+
+        def fake_run(cmd, check=False, timeout=300):
+            attempts.append(cmd)
+            if len(attempts) == 1:
+                return subprocess.CompletedProcess(cmd, 255, stdout="", stderr="ThrottlingException: Rate exceeded")
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"ok":true}', stderr="")
+
+        cli = R.AwsClients("us-east-1", runner=fake_run)
+        with mock.patch.object(R.time, "sleep"):
+            out = cli.aws_json(["ec2", "describe-vpcs"])
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual(len(attempts), 2)
+
+        def perm_fail(cmd, check=False, timeout=300):
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="ValidationError: bad parameter")
+
+        cli_perm = R.AwsClients("us-east-1", runner=perm_fail)
+        with self.assertRaises(R.CampaignError):
+            cli_perm.aws(["cloudformation", "describe-stacks"])
+
+    def test_ssm_shell_recovers_via_list_command_invocations_fallback(self):
+        fake_clock = [0.0]
+
+        def fake_time():
+            fake_clock[0] += 6.0
+            return fake_clock[0]
+
+        def fake_run(cmd, check=False, timeout=300):
+            if "send-command" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="cmd-123\n", stderr="")
+            if "get-command-invocation" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"Status": "InProgress"}), stderr="")
+            if "list-command-invocations" in cmd:
+                payload = {
+                    "CommandInvocations": [
+                        {
+                            "Status": "Success",
+                            "CommandPlugins": [
+                                {"Status": "Success", "ResponseCode": 0, "Output": "DONE\n"}
+                            ],
+                        }
+                    ]
+                }
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        cli = R.AwsClients("us-east-1", runner=fake_run)
+        with mock.patch.object(R.time, "time", side_effect=fake_time), mock.patch.object(R.time, "sleep"):
+            res = cli.ssm_shell("i-lg", ["echo hi"], timeout_seconds=60)
+        self.assertEqual(res["Status"], "Success")
+        self.assertIn("DONE", res["StandardOutputContent"])
+
+    def test_suite_b_steps_down_from_10_to_5_on_confirmation_fail(self):
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(R, "STATE_PATH", Path(td) / "campaign_state.json"):
+                cfg = R.CampaignConfig(suites=("B",), self_teardown=False)
+                runner = R.RemoteCampaignRunner(cfg, aws_cli=FakeAws())
+                seen = []
+
+                def fake_run(out, entry_id, actual_id="", n_override=0):
+                    seen.append((entry_id, actual_id, n_override))
+                    if entry_id == "E2-N040":
+                        return {"verdict": "FAIL", "failed_criteria": ["RES-IOW:36.5"]}
+                    if actual_id == "E2F-N010":
+                        return {"verdict": "PASS"}
+                    if actual_id == "E2F-N020":
+                        return {"verdict": "FAIL", "failed_criteria": ["RES-IOW:24.8"]}
+                    if actual_id == "E2C-N010":
+                        return {"verdict": "FAIL", "failed_criteria": ["RES-IOW:15.1"]}
+                    return {"verdict": "PASS"}
+
+                runner.run_test_with_retry = fake_run
+                runner._run_suite_b(runner.aws.get_stack_outputs("argus-go-tenancy"))
+                st = R.load_state("argus-go-tenancy")
+                self.assertEqual(st["N_CAP"], 5)
+                self.assertEqual(st["R_CAP"], 125)
+                self.assertIn(("E2C-TEMPLATE", "E2C-N005", 5), seen)
+
 
 if __name__ == "__main__":
     unittest.main()

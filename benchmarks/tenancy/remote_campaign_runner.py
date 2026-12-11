@@ -149,6 +149,28 @@ class CampaignConfig:
     resume: bool = False
 
 
+_TRANSIENT_AWS_ERRS = (
+    "throttling",
+    "requestlimitexceeded",
+    "toomanyrequests",
+    "serviceunavailable",
+    "internalerror",
+    "read timed out",
+    "connect timeout",
+    "could not connect",
+    "connection reset",
+    "temporary failure",
+    "incompleteread",
+    "ssl",
+    "eof occurred",
+)
+
+
+def _is_transient_aws_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(tok in low for tok in _TRANSIENT_AWS_ERRS)
+
+
 class AwsClients:
     """Thin wrapper over AWS CLI for CloudFormation, SSM, EC2, and S3."""
 
@@ -156,8 +178,30 @@ class AwsClients:
         self.region = region
         self._run = runner
 
-    def aws(self, args: List[str], check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess:
-        return self._run(["aws", "--region", self.region, *args], check=check, timeout=timeout)
+    def aws(self, args: List[str], check: bool = True, timeout: int = 300, retries: int = 3) -> subprocess.CompletedProcess:
+        cmd = ["aws", "--region", self.region, *args]
+        attempts = max(1, retries if check else 1)
+        last_exc: Optional[Exception] = None
+        for att in range(1, attempts + 1):
+            try:
+                proc = self._run(cmd, check=False, timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                last_exc = exc
+                if att < attempts:
+                    time.sleep(min(2 * att, 10))
+                    continue
+                raise CampaignError(f"AWS CLI timed out after {timeout}s: {' '.join(cmd)}") from exc
+            if proc.returncode == 0 or not check:
+                return proc
+            err_text = f"{proc.stdout}\n{proc.stderr}"
+            if att < attempts and _is_transient_aws_error(err_text):
+                time.sleep(min(2 * att, 10))
+                continue
+            raise CampaignError(
+                f"Command failed (rc={proc.returncode}): {' '.join(cmd)}\n"
+                f"STDOUT: {proc.stdout[-1200:]}\nSTDERR: {proc.stderr[-1200:]}"
+            )
+        raise CampaignError(f"AWS CLI failed after {attempts} attempts: {' '.join(cmd)} ({last_exc})")
 
     def aws_json(self, args: List[str], timeout: int = 120) -> Any:
         proc = self.aws([*args, "--output", "json"], check=True, timeout=timeout)
@@ -243,30 +287,76 @@ class AwsClients:
                 except Exception:
                     pass
 
+    def _list_invocation_fallback(self, cmd_id: str, instance_id: str) -> Optional[Dict[str, Any]]:
+        """Query ListCommandInvocations when GetCommandInvocation lags or desyncs."""
+        proc = self.aws(
+            [
+                "ssm", "list-command-invocations",
+                "--command-id", cmd_id,
+                "--instance-id", instance_id,
+                "--details",
+                "--output", "json",
+            ],
+            check=False,
+            timeout=60,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        try:
+            invs = (json.loads(proc.stdout) or {}).get("CommandInvocations") or []
+        except ValueError:
+            return None
+        if not invs:
+            return None
+        ci = invs[0]
+        plugins = ci.get("CommandPlugins") or []
+        p0 = plugins[0] if plugins else {}
+        status = p0.get("Status") or ci.get("Status") or ""
+        if status in ("Success", "Failed", "Cancelled", "TimedOut"):
+            return {
+                "Status": status,
+                "ResponseCode": p0.get("ResponseCode", 0 if status == "Success" else 1),
+                "StandardOutputContent": p0.get("Output", ""),
+                "StandardErrorContent": "",
+            }
+        return None
+
     def ssm_shell(self, instance_id: str, commands: List[str], timeout_seconds: int = 300) -> Dict[str, Any]:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as tf:
             json.dump({"commands": commands}, tf)
             tmp_path = tf.name
         try:
-            cmd_id = self.aws(
-                [
-                    "ssm", "send-command",
-                    "--instance-ids", instance_id,
-                    "--document-name", "AWS-RunShellScript",
-                    "--timeout-seconds", str(timeout_seconds),
-                    "--parameters", f"file://{tmp_path}",
-                    "--query", "Command.CommandId",
-                    "--output", "text",
-                ],
-                timeout=60,
-            ).stdout.strip()
+            cmd_id = ""
+            for disp in range(1, 4):
+                try:
+                    cmd_id = self.aws(
+                        [
+                            "ssm", "send-command",
+                            "--instance-ids", instance_id,
+                            "--document-name", "AWS-RunShellScript",
+                            "--timeout-seconds", str(timeout_seconds),
+                            "--parameters", f"file://{tmp_path}",
+                            "--query", "Command.CommandId",
+                            "--output", "text",
+                        ],
+                        timeout=60,
+                    ).stdout.strip()
+                    if cmd_id:
+                        break
+                except CampaignError as exc:
+                    if disp >= 3:
+                        raise
+                    log(f"[SSM-WARN] send-command retry {disp}/3 on {instance_id}: {exc}")
+                    time.sleep(5)
         finally:
             try:
                 os.remove(tmp_path)
             except OSError:
                 pass
 
-        deadline = time.time() + timeout_seconds + 60
+        start_poll = time.time()
+        deadline = start_poll + timeout_seconds + 60
+        last_list_check = 0.0
         while time.time() < deadline:
             time.sleep(3)
             proc = self.aws(
@@ -283,6 +373,15 @@ class AwsClients:
                 inv = json.loads(proc.stdout)
                 if inv.get("Status") in ("Success", "Failed", "Cancelled", "TimedOut"):
                     return inv
+            now = time.time()
+            if (now - start_poll) >= 15 and (now - last_list_check) >= 12:
+                last_list_check = now
+                fb = self._list_invocation_fallback(cmd_id, instance_id)
+                if fb is not None:
+                    return fb
+        fb = self._list_invocation_fallback(cmd_id, instance_id)
+        if fb is not None:
+            return fb
         raise CampaignError(f"SSM command {cmd_id} on {instance_id} timed out after {timeout_seconds}s")
 
 
@@ -459,6 +558,29 @@ class RemoteCampaignRunner:
             timeout=180,
         )
 
+    def _ssm_shell_retry(
+        self,
+        instance_id: str,
+        commands: List[str],
+        timeout_seconds: int = 300,
+        attempts: int = 3,
+        label: str = "",
+    ) -> Dict[str, Any]:
+        """Execute an idempotent SSM shell command with retries on transient SSM/CLI failures."""
+        tag = label or instance_id
+        for att in range(1, max(1, attempts) + 1):
+            try:
+                inv = self.aws.ssm_shell(instance_id, commands, timeout_seconds=timeout_seconds)
+                if inv.get("Status") == "Success" or att >= attempts:
+                    return inv
+                log(f"[SSM-WARN] {tag} status={inv.get('Status')} (attempt {att}/{attempts}); retrying...")
+            except CampaignError as exc:
+                if att >= attempts:
+                    raise
+                log(f"[SSM-WARN] {tag} attempt {att}/{attempts} failed ({exc}); retrying...")
+            time.sleep(5)
+        raise CampaignError(f"SSM retry exhausted for {tag}")
+
     def _invoke_remote(
         self,
         out: Dict[str, str],
@@ -480,7 +602,7 @@ class RemoteCampaignRunner:
                 "find /opt/argus/remote -type f -name '*.sh' -exec chmod +x {} +",
             ])
         cmds.append(f"bash /opt/argus/remote/{script} {arg_str}".strip())
-        inv = self.aws.ssm_shell(node_id, cmds, timeout_seconds=timeout_seconds)
+        inv = self._ssm_shell_retry(node_id, cmds, timeout_seconds=timeout_seconds, attempts=3, label=f"{role}/{script}")
         if inv.get("Status") != "Success":
             raise CampaignError(
                 f"Remote {role}/{script} failed ({inv.get('Status')}):\n"
@@ -729,13 +851,17 @@ class RemoteCampaignRunner:
             self.aws.aws(["s3", "cp", f"s3://{bucket}/soak/tenancy/{actual}/", str(test_local), "--recursive", "--quiet"], timeout=120)
         else:
             if manifest.get("reset"):
-                r1 = self.aws.ssm_shell(lg_id, [f"curl -fsS -X POST http://{be_ip}:9001/admin/reset"], timeout_seconds=60)
+                r1 = self._ssm_shell_retry(
+                    lg_id, [f"curl -fsS -X POST http://{be_ip}:9001/admin/reset"], timeout_seconds=60, attempts=3, label=f"{actual}/reset"
+                )
                 if r1.get("Status") != "Success":
                     raise CampaignError(f"Reset failed: {r1.get('StandardErrorContent')}")
-                r2 = self.aws.ssm_shell(
+                r2 = self._ssm_shell_retry(
                     out["DbInstanceId"],
                     ["docker exec argus-postgres psql -U argus -d argus_forge -c 'CHECKPOINT;' >/dev/null"],
                     timeout_seconds=120,
+                    attempts=3,
+                    label=f"{actual}/checkpoint",
                 )
                 if r2.get("Status") != "Success":
                     raise CampaignError(f"Postgres CHECKPOINT failed: {r2.get('StandardErrorContent')}")
@@ -743,13 +869,15 @@ class RemoteCampaignRunner:
 
             self.aws.aws(["s3", "cp", str(test_local / "manifest.json"), f"s3://{bucket}/tenancy/tests/{actual}/manifest.json", "--quiet"], timeout=60)
             self.aws.aws(["s3", "cp", str(test_local / "env"), f"s3://{bucket}/tenancy/tests/{actual}/env", "--quiet"], timeout=60)
-            dl = self.aws.ssm_shell(
+            dl = self._ssm_shell_retry(
                 lg_id,
                 [
                     f"mkdir -p /opt/k6/tests/{actual} /opt/k6/out/{actual}",
                     f"aws s3 cp s3://{bucket}/tenancy/tests/{actual}/ /opt/k6/tests/{actual}/ --recursive --quiet",
                 ],
                 timeout_seconds=60,
+                attempts=3,
+                label=f"{actual}/stage",
             )
             if dl.get("Status") != "Success":
                 raise CampaignError(f"Failed staging test files on LoadGen: {dl}")
@@ -762,12 +890,12 @@ class RemoteCampaignRunner:
                     f"{fault['duration']} {db_ip} /var/log/argus/faults_{actual}.jsonl "
                     f">/var/log/argus/fault_{actual}.err 2>&1 < /dev/null &"
                 )
-                fr = self.aws.ssm_shell(fnid, [fcmd], timeout_seconds=60)
+                fr = self._ssm_shell_retry(fnid, [fcmd], timeout_seconds=60, attempts=2, label=f"{actual}/fault")
                 if fr.get("Status") != "Success":
                     raise CampaignError(f"Failed arming fault {fault['kind']} on {fault['host']}")
 
             pre_clean = f"rm -rf /opt/k6/out/{actual} && mkdir -p /opt/k6/out/{actual}" if attempt > 1 else f"rm -f /opt/k6/out/{actual}/DONE"
-            launch = self.aws.ssm_shell(
+            launch = self._ssm_shell_retry(
                 lg_id,
                 [
                     pre_clean,
@@ -775,25 +903,37 @@ class RemoteCampaignRunner:
                     f">/opt/k6/out/{actual}.runner.log 2>&1 < /dev/null &",
                 ],
                 timeout_seconds=60,
+                attempts=2,
+                label=f"{actual}/launch",
             )
             if launch.get("Status") != "Success":
                 raise CampaignError(f"Failed launching run_test.sh for {actual}: {launch}")
 
             poll_end = time.time() + int(manifest["timeout_s"]) + 900
             last_ckpt = time.time()
+            poll_err_streak = 0
             done = False
             while time.time() < poll_end:
                 time.sleep(30)
-                chk = self.aws.ssm_shell(
-                    lg_id,
-                    [f"if [ -f /opt/k6/out/{actual}/DONE ]; then echo DONE; else tail -n 2 /opt/k6/out/{actual}/k6.log 2>/dev/null || echo RUNNING; fi"],
-                    timeout_seconds=60,
-                )
-                txt = chk.get("StandardOutputContent", "").strip()
-                log(f"  {actual} -> {txt.splitlines()[-1] if txt else 'RUNNING'}")
-                if "DONE" in txt.splitlines():
-                    done = True
-                    break
+                try:
+                    chk = self.aws.ssm_shell(
+                        lg_id,
+                        [f"if [ -f /opt/k6/out/{actual}/DONE ]; then echo DONE; else tail -n 2 /opt/k6/out/{actual}/k6.log 2>/dev/null || echo RUNNING; fi"],
+                        timeout_seconds=60,
+                    )
+                    if chk.get("Status") != "Success":
+                        raise CampaignError(f"poll returned status={chk.get('Status')}")
+                    poll_err_streak = 0
+                    txt = chk.get("StandardOutputContent", "").strip()
+                    log(f"  {actual} -> {txt.splitlines()[-1] if txt else 'RUNNING'}")
+                    if "DONE" in txt.splitlines():
+                        done = True
+                        break
+                except Exception as exc:
+                    poll_err_streak += 1
+                    log(f"[WARN] {actual} progress poll error ({poll_err_streak}/10): {exc}")
+                    if poll_err_streak >= 10:
+                        raise CampaignError(f"LoadGen polling failed 10 consecutive times on {actual}: {exc}") from exc
                 if self.cfg.telemetry_interval_min > 0 and (time.time() - last_ckpt) >= self.cfg.telemetry_interval_min * 60:
                     self._publish_checkpoint(out, actual, str(manifest.get("suite", "")), "Half-hourly live checkpoint")
                     last_ckpt = time.time()
@@ -801,8 +941,12 @@ class RemoteCampaignRunner:
                 self.aws.ssm_shell(lg_id, ["docker rm -f k6-run >/dev/null 2>&1 || true"], timeout_seconds=60)
                 raise CampaignError(f"Test {actual} timed out")
 
-            ep = self.aws.ssm_shell(
-                lg_id, [f"cat /opt/k6/out/{actual}/start_epoch; echo '|'; cat /opt/k6/out/{actual}/end_epoch"], timeout_seconds=60
+            ep = self._ssm_shell_retry(
+                lg_id,
+                [f"cat /opt/k6/out/{actual}/start_epoch; echo '|'; cat /opt/k6/out/{actual}/end_epoch"],
+                timeout_seconds=60,
+                attempts=3,
+                label=f"{actual}/epochs",
             )
             if ep.get("Status") != "Success":
                 raise CampaignError(f"Failed fetching epochs for {actual}: {ep}")
@@ -826,20 +970,24 @@ class RemoteCampaignRunner:
                 ("loadgen", "loadgen_metrics.jsonl"),
             ):
                 nid = self._node_id(out, role)
-                self.aws.ssm_shell(
+                self._ssm_shell_retry(
                     nid,
                     [
                         f"python3 /opt/argus/remote/slice_jsonl.py /var/log/argus/{fn} /tmp/{actual}_{fn} {s_ep} {e_ep}",
                         f"aws s3 cp /tmp/{actual}_{fn} s3://{bucket}/soak/tenancy/{actual}/{fn} --quiet && rm -f /tmp/{actual}_{fn}",
                     ],
                     timeout_seconds=240,
+                    attempts=3,
+                    label=f"{actual}/slice_{fn}",
                 )
             for fault in manifest.get("faults") or []:
                 fnid = self._node_id(out, fault["host"])
-                self.aws.ssm_shell(
+                self._ssm_shell_retry(
                     fnid,
                     [f"if [ -f /var/log/argus/faults_{actual}.jsonl ]; then aws s3 cp /var/log/argus/faults_{actual}.jsonl s3://{bucket}/soak/tenancy/{actual}/faults.jsonl --quiet; fi"],
                     timeout_seconds=60,
+                    attempts=3,
+                    label=f"{actual}/faults_up",
                 )
 
             self.aws.aws(
@@ -891,13 +1039,15 @@ class RemoteCampaignRunner:
             raise CampaignError(f"HARD FAIL (isolation breach or lost write) on {actual}")
         return verdict
 
-    def run_test_with_retry(self, out: Dict[str, str], entry_id: str, actual_id: str = "", n_override: int = 0) -> Dict[str, Any]:
-        v = self.run_test(out, entry_id, actual_id, n_override, attempt=1)
+    def run_test_with_retry(
+        self, out: Dict[str, str], entry_id: str, actual_id: str = "", n_override: int = 0, max_invalid_retries: int = 1
+    ) -> Dict[str, Any]:
         att = 1
-        if v.get("verdict") == "INVALID":
-            log(f"[WARN] {entry_id} was INVALID ({v.get('invalid_reasons')}); re-running once...")
-            att = 2
-            v = self.run_test(out, entry_id, actual_id, n_override, attempt=2)
+        v = self.run_test(out, entry_id, actual_id, n_override, attempt=att)
+        while v.get("verdict") == "INVALID" and att <= max_invalid_retries:
+            log(f"[WARN] {entry_id} was INVALID ({v.get('invalid_reasons')}); re-running (retry {att}/{max_invalid_retries})...")
+            att += 1
+            v = self.run_test(out, entry_id, actual_id, n_override, attempt=att)
         v["_attempt"] = att
         return v
 
@@ -936,19 +1086,33 @@ class RemoteCampaignRunner:
             log(f"[SKIP] A01/A02 parity calibration already completed on resume (C={st.get('C')}).")
 
         if not (self.cfg.resume and "A03" in done):
-            v3 = self.run_test_with_retry(out, "A03")
-            if v3.get("verdict") != "PASS":
-                log("[WARN] A03 failed G-PARITY-3; re-running once...")
-                self.run_test(out, "A03", attempt=int(v3.get("_attempt", 1)) + 1)
+            try:
+                v3 = self.run_test_with_retry(out, "A03")
+                if v3.get("verdict") != "PASS":
+                    log("[WARN] A03 failed G-PARITY-3; re-running once...")
+                    self.run_test(out, "A03", attempt=int(v3.get("_attempt", 1)) + 1)
+            except Exception as exc:
+                if "HARD FAIL" in str(exc):
+                    raise
+                log(f"[WARN] A03 encountered error (continuing to E1): {exc}")
         else:
             log("[SKIP] A03 already completed on resume.")
 
+        err_streak = 0
         for e in matrix:
             if e.get("suite") == "A" and str(e.get("id", "")).startswith("E1"):
                 if self.cfg.resume and e["id"] in done:
                     log(f"[SKIP] {e['id']} already completed on resume.")
                     continue
-                self.run_test_with_retry(out, e["id"])
+                try:
+                    self.run_test_with_retry(out, e["id"], max_invalid_retries=2)
+                    err_streak = 0
+                except Exception as exc:
+                    err_streak += 1
+                    log(f"[WARN] Error on {e['id']}: {exc}")
+                    if err_streak >= 3 or "HARD FAIL" in str(exc):
+                        raise
+                    time.sleep(5)
 
     def _run_suite_b(self, out: Dict[str, str]) -> None:
         coarse = [40, 80, 120, 160, 200, 240, 280, 320]
@@ -1003,7 +1167,8 @@ class RemoteCampaignRunner:
                 break
             if vc.get("verdict") != "FAIL":
                 raise CampaignError(f"Confirmation step E2C-N{n_pass:03d} INVALID twice.")
-            n_pass -= 10
+            step = 5 if n_pass <= 10 else 10
+            n_pass -= step
             retries += 1
             if retries > 2 or n_pass <= 0:
                 raise CampaignError("Capacity unstable after 2 confirmation retries.")
@@ -1027,13 +1192,14 @@ class RemoteCampaignRunner:
                     log(f"[SKIP] {e['id']} already completed on resume.")
                     continue
                 try:
-                    self.run_test_with_retry(out, e["id"])
+                    self.run_test_with_retry(out, e["id"], max_invalid_retries=2)
                     err_streak = 0
                 except Exception as exc:
                     err_streak += 1
                     log(f"[WARN] Error on {e['id']}: {exc}")
                     if err_streak >= 3 or "HARD FAIL" in str(exc):
                         raise
+                    time.sleep(5)
 
     def build_final_bundle(self, status: str) -> Path:
         results_files: Dict[str, Any] = {}

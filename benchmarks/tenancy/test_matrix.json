@@ -3426,7 +3426,7 @@
     ],
     "faults": [
       {
-        "host": "db",
+        "host": "backend",
         "kind": "smtp_stop",
         "start_delay": 255,
         "duration": 120

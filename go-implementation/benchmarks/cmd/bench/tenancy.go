@@ -15,6 +15,7 @@ import (
 	"github.com/TheGoodDevil00/argus-forge/go/concurrency"
 	"github.com/TheGoodDevil00/argus-forge/go/db"
 	"github.com/TheGoodDevil00/argus-forge/go/examples/httpadapter"
+	"github.com/TheGoodDevil00/argus-forge/go/mail"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -360,31 +361,98 @@ func purgeLogSnapshot() []map[string]any {
 
 func purgeLogReset() { purgeMu.Lock(); purgeLog = nil; purgeMu.Unlock() }
 
+const purgeBatchSize = 5000
+
+var tenancyIndexDDL = []string{
+	`CREATE INDEX IF NOT EXISTS ix_orders_sku_pattern ON hetzner_bench_orders (sku varchar_pattern_ops, id)`,
+	`CREATE INDEX IF NOT EXISTS ix_idem_key_pattern ON argus_idempotency_keys (key varchar_pattern_ops)`,
+	`CREATE INDEX IF NOT EXISTS ix_outbox_corr_done_pattern ON argus_outbox_events (correlation_id varchar_pattern_ops, id) WHERE status IN ('SENT', 'DEAD_LETTER') AND correlation_id IS NOT NULL`,
+}
+
+// ensureTenancyIndexes creates targeted prefix/partial indexes so tenant purges avoid full-table scans.
+func ensureTenancyIndexes(ctx context.Context, engine *db.DatabaseEngine) error {
+	_, err := db.SessionScope(ctx, engine, db.SessionOptions{}, func(c context.Context, tx pgx.Tx) (struct{}, error) {
+		for _, stmt := range tenancyIndexDDL {
+			if _, e := tx.Exec(c, stmt); e != nil {
+				return struct{}{}, e
+			}
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
 func runPurge(engine *db.DatabaseEngine, tenant string, gov *tenantGovernor) {
 	rec := map[string]any{"tenant": tenant, "started_ms": time.Now().UnixMilli()}
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	stmts := []struct{ name, sql, arg string }{
-		{"orders", "DELETE FROM hetzner_bench_orders WHERE sku LIKE $1", tenant + "|%"},
-		{"idempotency", "DELETE FROM argus_idempotency_keys WHERE key LIKE $1", tenant + ":%"},
-		{"outbox", "DELETE FROM argus_outbox_events WHERE correlation_id LIKE $1 AND status IN ('SENT','DEAD_LETTER')", tenant + ":%"},
+		{
+			"orders",
+			`WITH doomed AS (
+				SELECT id FROM hetzner_bench_orders WHERE sku LIKE $1 ORDER BY id LIMIT $2
+			)
+			DELETE FROM hetzner_bench_orders o USING doomed d WHERE o.id = d.id`,
+			tenant + "|%",
+		},
+		{
+			"idempotency",
+			`WITH doomed AS (
+				SELECT key FROM argus_idempotency_keys WHERE key LIKE $1 ORDER BY key LIMIT $2
+			)
+			DELETE FROM argus_idempotency_keys k USING doomed d WHERE k.key = d.key`,
+			tenant + ":%",
+		},
+		{
+			"outbox",
+			`WITH doomed AS (
+				SELECT id FROM argus_outbox_events
+				WHERE correlation_id LIKE $1 AND status IN ('SENT', 'DEAD_LETTER')
+				ORDER BY id LIMIT $2
+			)
+			DELETE FROM argus_outbox_events e USING doomed d WHERE e.id = d.id`,
+			tenant + ":%",
+		},
 	}
 	for _, st := range stmts {
 		t0 := time.Now()
-		n, err := db.SessionScope(ctx, engine, db.SessionOptions{}, func(c context.Context, tx pgx.Tx) (int64, error) {
-			if _, e := tx.Exec(c, "SET LOCAL statement_timeout = '120s'"); e != nil {
-				return 0, e
+		var totalRows int64
+		var batches int
+		var batchErr error
+		for {
+			n, err := db.SessionScope(ctx, engine, db.SessionOptions{}, func(c context.Context, tx pgx.Tx) (int64, error) {
+				if _, e := tx.Exec(c, "SET LOCAL statement_timeout = '15s'"); e != nil {
+					return 0, e
+				}
+				tag, e := tx.Exec(c, st.sql, st.arg, purgeBatchSize)
+				if e != nil {
+					return 0, e
+				}
+				return tag.RowsAffected(), nil
+			})
+			totalRows += n
+			batches++
+			if err != nil {
+				batchErr = err
+				break
 			}
-			tag, e := tx.Exec(c, st.sql, st.arg)
-			if e != nil {
-				return 0, e
+			if n < purgeBatchSize {
+				break
 			}
-			return tag.RowsAffected(), nil
-		})
-		rec[st.name+"_rows"] = n
+			select {
+			case <-ctx.Done():
+				batchErr = ctx.Err()
+			case <-time.After(10 * time.Millisecond):
+			}
+			if batchErr != nil {
+				break
+			}
+		}
+		rec[st.name+"_rows"] = totalRows
+		rec[st.name+"_batches"] = batches
 		rec[st.name+"_ms"] = time.Since(t0).Milliseconds()
-		if err != nil {
-			rec[st.name+"_error"] = err.Error()
+		if batchErr != nil {
+			rec[st.name+"_error"] = batchErr.Error()
 		}
 	}
 	rec["ended_ms"] = time.Now().UnixMilli()
@@ -428,15 +496,18 @@ func startIdemPruner(engine *db.DatabaseEngine, cfg tenancyConfig, pruned *atomi
 // ---------- routes ----------
 
 type tenancyDeps struct {
-	cfg        tenancyConfig
-	engine     *db.DatabaseEngine
-	gov        *tenantGovernor
-	stats      *tenantStats
-	limiter    *concurrency.ConcurrencyLimiter
-	batcher    *httpadapter.OrderBatcher
-	idemPruned *atomic.Int64
-	writeJSON  func(http.ResponseWriter, *http.Request, int, any)
-	writeErr   func(http.ResponseWriter, *http.Request, error)
+	cfg          tenancyConfig
+	engine       *db.DatabaseEngine
+	gov          *tenantGovernor
+	stats        *tenantStats
+	limiter      *concurrency.ConcurrencyLimiter
+	batcher      *httpadapter.OrderBatcher
+	relay        *db.OutboxRelay
+	transport    *mail.SmtpTransport
+	idemPruned   *atomic.Int64
+	outboxPruned *atomic.Int64
+	writeJSON    func(http.ResponseWriter, *http.Request, int, any)
+	writeErr     func(http.ResponseWriter, *http.Request, error)
 }
 
 func registerTenancyRoutes(mux *http.ServeMux, d tenancyDeps) {
@@ -444,6 +515,13 @@ func registerTenancyRoutes(mux *http.ServeMux, d tenancyDeps) {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
 		ps := d.engine.Pool().Stat()
+		var idemPruned, outboxPruned int64
+		if d.idemPruned != nil {
+			idemPruned = d.idemPruned.Load()
+		}
+		if d.outboxPruned != nil {
+			outboxPruned = d.outboxPruned.Load()
+		}
 		out := map[string]any{
 			"ts_ms": time.Now().UnixMilli(), "goroutines": runtime.NumGoroutine(),
 			"heap_alloc": ms.HeapAlloc, "heap_inuse": ms.HeapInuse, "heap_objects": ms.HeapObjects,
@@ -455,10 +533,17 @@ func registerTenancyRoutes(mux *http.ServeMux, d tenancyDeps) {
 				"new_conns": ps.NewConnsCount(),
 			},
 			"limiter_inflight": d.limiter.InFlight(),
-			"idem_pruned":      d.idemPruned.Load(),
+			"idem_pruned":      idemPruned,
+			"outbox_pruned":    outboxPruned,
 		}
 		if d.batcher != nil {
 			out["batcher"] = d.batcher.HealthCheck(r.Context()).Details
+		}
+		if d.relay != nil {
+			out["relay"] = d.relay.HealthCheck(r.Context()).Details
+		}
+		if d.transport != nil {
+			out["mail"] = d.transport.HealthCheck(r.Context()).Details
 		}
 		if d.gov != nil {
 			out["governor"] = map[string]any{

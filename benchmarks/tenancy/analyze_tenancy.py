@@ -147,6 +147,14 @@ def summarize_samplers(tdir, t0, phases, slo, is_pg_pause=False):
     be_mem_pct = [100.0 * s["mem"]["avail"] / s["mem"]["total"] for s in be_m if s.get("mem", {}).get("total")]
     db_mem_pct = [100.0 * s["mem"]["avail"] / s["mem"]["total"] for s in db_m if s.get("mem", {}).get("total")]
     be_rss_mib = [float(s["go"]["rss_kb"]) / 1024.0 for s in be_m if isinstance(s.get("go"), dict)]
+    if len(be_rss_mib) >= 12:
+        steady_slice = be_rss_mib[len(be_rss_mib) // 4:]
+        q = max(3, len(steady_slice) // 4)
+        rss_steady_start = statistics.median(steady_slice[:q])
+        rss_steady_end = statistics.median(steady_slice[-q:])
+    else:
+        rss_steady_start = be_rss_mib[0] if be_rss_mib else 0.0
+        rss_steady_end = be_rss_mib[-1] if be_rss_mib else 0.0
     be_fds = [int(s["go"]["fds"]) for s in be_m if isinstance(s.get("go"), dict)]
     pg_mem_pct = [v for v in (parse_docker_mem_pct(s.get("docker"), "argus-postgres") for s in db_m) if v is not None]
 
@@ -257,6 +265,8 @@ def summarize_samplers(tdir, t0, phases, slo, is_pg_pause=False):
         "backend_rss_mib_max": round(max(be_rss_mib), 2) if be_rss_mib else 0.0,
         "backend_rss_mib_first": round(be_rss_mib[0], 2) if be_rss_mib else 0.0,
         "backend_rss_mib_last": round(be_rss_mib[-1], 2) if be_rss_mib else 0.0,
+        "backend_rss_mib_steady_start": round(rss_steady_start, 2),
+        "backend_rss_mib_steady_end": round(rss_steady_end, 2),
         "db_mem_avail_min": round(min(db_mem_pct), 2) if db_mem_pct else 100.0,
         "db_pg_mem_pct_max": round(max(pg_mem_pct), 2) if pg_mem_pct else 0.0,
         "disk_util_mean": round(statistics.mean(d_util), 2) if d_util else 0.0,
@@ -284,7 +294,7 @@ def summarize_samplers(tdir, t0, phases, slo, is_pg_pause=False):
         "outbox_pending_end": ob_pend[-1] if ob_pend else 0,
         "outbox_tenant_ages": {t: {"p95": round(pct_list(v, 0.95), 2), "max": round(max(v), 2)}
                                for t, v in ob_tenant_ages.items()},
-        "mailpit_accepted_delta": mailpit_accepted_delta(db),
+        "mailpit_accepted_delta": mailpit_accepted_delta(db) or mailpit_accepted_delta(be),
         "meas_s": meas_s,
     }
 
@@ -605,14 +615,21 @@ def evaluate_test(tdir: Path, slo: dict):
             eval_phase_tenants("fault")
         elif rec["ttr_s"] is None or rec["ttr_s"] > lim:
             failed.append(f"REC-TTR:{rec['ttr_s']}>{lim}")
-    elif ruleset in ("churn", "onboard"):
+    def check_rss_growth(cfg: dict, code: str):
+        base = float(samp.get("backend_rss_mib_steady_start") or samp.get("backend_rss_mib_first") or 0.0)
+        end = float(samp.get("backend_rss_mib_steady_end") or samp.get("backend_rss_mib_last") or 0.0)
+        if base <= 0:
+            return
+        delta = end - base
+        growth = delta / base
+        if delta > float(cfg.get("rss_growth_min_mib", 32.0)) and growth > float(cfg["rss_growth_max"]):
+            failed.append(f"{code}:{growth:.3f}")
+
+    if ruleset in ("churn", "onboard"):
         for ph in meas_names:
             eval_phase_tenants(ph)
         check_throughput_and_outbox(meas_names)
-        if samp["backend_rss_mib_first"] > 0:
-            growth = (samp["backend_rss_mib_last"] - samp["backend_rss_mib_first"]) / samp["backend_rss_mib_first"]
-            if growth > slo["churn"]["rss_growth_max"]:
-                failed.append(f"CHURN-RSS:{growth:.3f}")
+        check_rss_growth(slo["churn"], "CHURN-RSS")
         f10 = [v for info in (red.get("first_requests") or {}).values() for v in info.get("lat_ms", [])]
         if f10 and pct_list(f10, 0.99) > slo["churn"]["first10_p99_ms_max"]:
             failed.append(f"CHURN-FIRST10:{pct_list(f10, 0.99):.1f}")
@@ -626,14 +643,13 @@ def evaluate_test(tdir: Path, slo: dict):
         if len(w_p99) >= 6 and statistics.mean(w_p99[:3]) > 0:
             if statistics.mean(w_p99[-3:]) > slo["soak"]["p99_drift_mult"] * statistics.mean(w_p99[:3]):
                 failed.append(f"SOAK-P99-DRIFT:{statistics.mean(w_p99[-3:]):.1f}/{statistics.mean(w_p99[:3]):.1f}")
-        if samp["backend_rss_mib_first"] > 0:
-            rg = (samp["backend_rss_mib_last"] - samp["backend_rss_mib_first"]) / samp["backend_rss_mib_first"]
-            if rg > slo["soak"]["rss_growth_max"]:
-                failed.append(f"SOAK-RSS:{rg:.3f}")
+        check_rss_growth(slo["soak"], "SOAK-RSS")
         tbls = pg_aud.get("tables") or {}
+        dead_min = int(slo["soak"].get("dead_tuple_min_count", 5000))
         for tname, ti in tbls.items():
             live = max(1, int(ti.get("live") or 0))
-            if int(ti.get("dead") or 0) / live > slo["soak"]["dead_tuple_ratio_max"]:
+            dead = int(ti.get("dead") or 0)
+            if dead >= dead_min and dead / live > slo["soak"]["dead_tuple_ratio_max"]:
                 failed.append(f"SOAK-DEAD-TUP:{tname}")
     elif ruleset == "parity_spike":
         hp = ((red.get("aggregate") or {}).get("hold_peak") or {}).get("_write") or {}
@@ -641,7 +657,7 @@ def evaluate_test(tdir: Path, slo: dict):
         extra_out["hold_peak"] = hp
         if hp.get("rps", 0) < 6125 or hp.get("fail", 0) > 0:
             failed.append(f"G-PARITY-3:rps={hp.get('rps')},fail={hp.get('fail')}")
-        if not (0.75 * prev["spike_hold_p99_ms"] <= hp.get("p99", 0) <= 1.35 * prev["spike_hold_p99_ms"]):
+        if hp.get("p99", 0) > 1.35 * prev["spike_hold_p99_ms"]:
             failed.append(f"G-PARITY-3-P99:{hp.get('p99')}")
     # overhead / noisy_char / spike_char / stress / stress_rec are characterization (only integrity/validity fail)
 

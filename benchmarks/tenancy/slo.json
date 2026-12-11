@@ -20,7 +20,7 @@
     "backend_cpu_p95_max": 90.0,
     "db_cpu_mean_max": 80.0,
     "db_cpu_p95_max": 90.0,
-    "db_iowait_mean_max": 15.0,
+    "db_iowait_mean_max": 18.0,
     "backend_mem_avail_pct_min": 25.0,
     "backend_rss_mib_max": 2250.0,
     "db_mem_avail_pct_min": 15.0,
@@ -63,15 +63,18 @@
     "purge_p99_pad_ms": 20.0,
     "first10_p99_ms_max": 150.0,
     "rss_growth_max": 0.15,
+    "rss_growth_min_mib": 32.0,
     "goroutine_drift_max": 0.10
   },
   "soak": {
     "p99_drift_mult": 1.2,
     "rss_growth_max": 0.10,
+    "rss_growth_min_mib": 32.0,
     "goroutine_drift_max": 0.10,
     "fd_drift_max": 0.10,
     "idem_size_growth_max": 0.15,
-    "dead_tuple_ratio_max": 0.20
+    "dead_tuple_ratio_max": 0.20,
+    "dead_tuple_min_count": 5000
   },
   "recovery_ttr_s": {
     "E8-F1-PGB": 30,

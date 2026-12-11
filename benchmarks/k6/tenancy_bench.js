@@ -186,8 +186,9 @@ function steadyFleet(execName, holdSeconds) {
     stages: [{ target: RATE, duration: RAMP }, { target: RATE, duration: `${holdSeconds}s` }] };
 }
 function side(execName, rate, startS, durS, maxV) {
+  const preVUs = Math.max(30, Math.ceil(rate * 0.15));
   return { executor: 'constant-arrival-rate', exec: execName, rate: Math.max(1, rate), timeUnit: '1s',
-    duration: `${durS}s`, startTime: `${startS}s`, preAllocatedVUs: pre(rate), maxVUs: maxV || Math.max(100, Math.floor(MAX_VUS / 2)) };
+    duration: `${durS}s`, startTime: `${startS}s`, preAllocatedVUs: preVUs, maxVUs: maxV || Math.max(150, rate, Math.floor(MAX_VUS / 2)) };
 }
 function buildScenarios() {
   const R = secs(RAMP);
@@ -272,8 +273,9 @@ function buildQuotas(mode) {
   const q = { default: { rate: floatEnv('QUOTA_DEFAULT_RATE', 0), burst: floatEnv('QUOTA_DEFAULT_BURST', 0), inflight: intEnv('QUOTA_DEFAULT_INFLIGHT', 0) }, tenants: {} };
   for (const t of PLAN.tenants) {
     const base = t.share * basis;
-    const rate = Math.max(5, Math.ceil((over[t.id] || mult) * base));
-    q.tenants[t.id] = { rate, burst: Math.max(20, rate), inflight: Math.max(8, Math.ceil(base * 0.2)) };
+    const effMult = over[t.id] || mult;
+    const rate = Math.max(5, Math.ceil(effMult * base));
+    q.tenants[t.id] = { rate, burst: Math.max(40, rate * 2), inflight: Math.max(8, Math.ceil(base * effMult * 0.2)) };
   }
   return q;
 }

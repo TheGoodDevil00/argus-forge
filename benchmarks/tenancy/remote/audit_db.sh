@@ -31,7 +31,7 @@ TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 docker exec argus-postgres psql -U argus -d argus_forge -X -q -t -A -c "$SQL" | tr -d '\n' > "$TMPD/pg.json"
 curl -fsS -m 5 http://127.0.0.1:8025/api/v1/info > "$TMPD/mp.json" 2>/dev/null || echo 'null' > "$TMPD/mp.json"
-docker inspect -f '{{.Name}} {{.RestartCount}} {{.State.OOMKilled}} {{.State.Running}}' argus-postgres argus-pgbouncer argus-mailpit 2>/dev/null | jq -R -s -c 'split("\n")|map(select(length>0))' > "$TMPD/ct.json"
+docker inspect -f '{{.Name}} {{.RestartCount}} {{.State.OOMKilled}} {{.State.Running}}' argus-postgres argus-pgbouncer 2>/dev/null | jq -R -s -c 'split("\n")|map(select(length>0))' > "$TMPD/ct.json" || echo '[]' > "$TMPD/ct.json"
 python3 - "$TMPD" "$OUT" <<'PYEOF'
 import json, os, sys
 tmpd, out_path = sys.argv[1], sys.argv[2]

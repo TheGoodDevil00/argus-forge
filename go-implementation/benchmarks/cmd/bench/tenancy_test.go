@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -162,5 +163,23 @@ func TestStatBucketAndTenantStatsOverflow(t *testing.T) {
 	}
 	if _, ok := tenants["c"]; ok {
 		t.Fatalf("unexpected non-overflow key 'c' in snapshot")
+	}
+}
+
+func TestTenancyIndexDDLAndPurgeBatchSize(t *testing.T) {
+	if purgeBatchSize != 5000 {
+		t.Fatalf("purgeBatchSize=%d, want 5000", purgeBatchSize)
+	}
+	joined := strings.Join(tenancyIndexDDL, "\n")
+	for _, want := range []string{
+		"ix_orders_sku_pattern",
+		"ix_idem_key_pattern",
+		"ix_outbox_corr_done_pattern",
+		"varchar_pattern_ops",
+		"WHERE status IN ('SENT', 'DEAD_LETTER')",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("tenancyIndexDDL missing %q", want)
+		}
 	}
 }

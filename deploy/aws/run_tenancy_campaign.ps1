@@ -1,10 +1,12 @@
 param(
     [string]$Region = "ap-south-1",
     [string]$Profile = "default",
-    [string]$VpcId = "vpc-REDACTED",
-    [string]$SubnetId = "subnet-REDACTED",
+    [string]$VpcId = "",
+    [string]$SubnetId = "",
     [string]$SutStackName = "argus-go-tenancy",
     [string]$CtrlStackName = "argus-go-tenancy-ctrl",
+    [string]$RunTag = "tenancy",
+    [string]$CfConfigPath = "",
     [ValidateSet("m7i-flex.large")][string]$DbInstanceType = "m7i-flex.large",
     [ValidateSet("c7i-flex.large")][string]$BackendInstanceType = "c7i-flex.large",
     [ValidateSet("m7i-flex.large")][string]$LoadGenInstanceType = "m7i-flex.large",
@@ -27,8 +29,10 @@ if ((Test-Path $awsBin) -and ($env:Path -notlike "*$awsBin*")) {
 }
 
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$TempDir = Join-Path $RepoRoot "temp\tenancy"
-$CfConfigPath = Join-Path $TempDir "cf_config.json"
+$TempDir = Join-Path $RepoRoot "temp\$RunTag"
+if (-not $CfConfigPath) {
+    $CfConfigPath = Join-Path $TempDir "cf_config.json"
+}
 $CtrlTemplate = Join-Path $PSScriptRoot "ec2-tenancy-controller.yaml"
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
@@ -53,40 +57,50 @@ function Get-CfConfig {
 
 function Get-CfFinalBundle($cfCfg) {
     if (-not $cfCfg -or -not $cfCfg.url) { return $null }
-    try {
-        $raw = Invoke-WebRequest -UseBasicParsing -Uri ($cfCfg.url.TrimEnd("/") + "/api/tenancy/final") -TimeoutSec 20
-        return ($raw.Content | ConvertFrom-Json)
-    } catch {
-        return $null
+    $uri = $cfCfg.url.TrimEnd("/") + "/api/tenancy/final"
+    for ($att = 1; $att -le 3; $att++) {
+        try {
+            $raw = Invoke-WebRequest -UseBasicParsing -Uri $uri -TimeoutSec 60
+            return ($raw.Content | ConvertFrom-Json)
+        } catch {
+            if ($att -lt 3) { Start-Sleep -Seconds 2 }
+        }
     }
+    return $null
 }
 
 function Get-CfSummary($cfCfg) {
     if (-not $cfCfg -or -not $cfCfg.url) { return $null }
-    try {
-        $raw = Invoke-WebRequest -UseBasicParsing -Uri ($cfCfg.url.TrimEnd("/") + "/api/tenancy/summary") -TimeoutSec 15
-        return ($raw.Content | ConvertFrom-Json)
-    } catch {
-        return $null
+    $uri = $cfCfg.url.TrimEnd("/") + "/api/tenancy/summary"
+    for ($att = 1; $att -le 2; $att++) {
+        try {
+            $raw = Invoke-WebRequest -UseBasicParsing -Uri $uri -TimeoutSec 30
+            return ($raw.Content | ConvertFrom-Json)
+        } catch {
+            if ($att -lt 2) { Start-Sleep -Seconds 2 }
+        }
     }
+    return $null
 }
 
 function Save-FinalBundleLocally($bundle) {
     if (-not $bundle -or -not $bundle.ready) { return }
     Write-Host "[PULL] Saving remote results bundle to local repository..." -ForegroundColor Cyan
     if ($bundle.report_md) {
-        $reportPath = Join-Path $RepoRoot "docs\TENANCY-TEST-RESULTS.md"
+        $reportName = if ($RunTag -eq "tenancy") { "TENANCY-TEST-RESULTS.md" } else { "TENANCY-TEST-RESULTS-$RunTag.md" }
+        $reportPath = Join-Path $RepoRoot "docs\$reportName"
         Write-Utf8File $reportPath $bundle.report_md
-        Write-Host "  -> docs\TENANCY-TEST-RESULTS.md" -ForegroundColor Green
+        Write-Host "  -> docs\$reportName" -ForegroundColor Green
     }
-    $resultsDir = Join-Path $RepoRoot "benchmarks\tenancy\results"
+    $resultsSub = if ($RunTag -eq "tenancy") { "results" } else { "results-$RunTag" }
+    $resultsDir = Join-Path $RepoRoot "benchmarks\tenancy\$resultsSub"
     New-Item -ItemType Directory -Force -Path $resultsDir | Out-Null
     if ($bundle.results_files) {
         foreach ($prop in $bundle.results_files.PSObject.Properties) {
             $dst = Join-Path $resultsDir $prop.Name
             Write-Utf8File $dst ($prop.Value | ConvertTo-Json -Depth 15)
         }
-        Write-Host "  -> benchmarks\tenancy\results\*.json" -ForegroundColor Green
+        Write-Host "  -> benchmarks\tenancy\$resultsSub\*.json" -ForegroundColor Green
     }
     if ($bundle.campaign_state) {
         Write-Utf8File (Join-Path $TempDir "campaign_state.json") ($bundle.campaign_state | ConvertTo-Json -Depth 10)
@@ -107,12 +121,31 @@ function Save-FinalBundleLocally($bundle) {
     Write-Host "[PULL] Complete (status=$($bundle.status))." -ForegroundColor Green
 }
 
+function Get-StackState([string]$Name) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $out = aws cloudformation describe-stacks --stack-name $Name --region $Region --profile $Profile --output json 2>&1
+        $rc = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    $text = ($out | Out-String).Trim()
+    if ($rc -eq 0 -and $text) {
+        $obj = $text | ConvertFrom-Json
+        if ($obj.Stacks -and $obj.Stacks.Count -gt 0) {
+            return @{ State = "EXISTS"; Stack = $obj.Stacks[0]; Error = "" }
+        }
+        return @{ State = "MISSING"; Stack = $null; Error = "" }
+    }
+    if ($text -match "does not exist") {
+        return @{ State = "MISSING"; Stack = $null; Error = $text }
+    }
+    return @{ State = "ERROR"; Stack = $null; Error = $text }
+}
+
 function Get-StackInfo([string]$Name) {
-    $raw = Invoke-NativeQuiet { aws cloudformation describe-stacks --stack-name $Name --region $Region --profile $Profile --output json }
-    if ($LASTEXITCODE -ne 0 -or -not $raw) { return $null }
-    $obj = ($raw -join "`n") | ConvertFrom-Json
-    if (-not $obj.Stacks -or $obj.Stacks.Count -eq 0) { return $null }
-    return $obj.Stacks[0]
+    return (Get-StackState $Name).Stack
 }
 
 function Get-OutputMap($stackObj) {
@@ -153,6 +186,19 @@ function Remove-StackAndBucket([string]$Name, [string]$BucketOutputKey) {
     Write-Host "[CFN] Deleting stack '$Name'..." -ForegroundColor Yellow
     $null = Invoke-NativeQuiet { aws cloudformation delete-stack --stack-name $Name --region $Region --profile $Profile }
     $null = Invoke-NativeQuiet { aws cloudformation wait stack-delete-complete --stack-name $Name --region $Region --profile $Profile }
+    $after = Get-StackInfo $Name
+    if ($after -and $after.StackStatus -eq "DELETE_FAILED") {
+        $resRaw = Invoke-NativeQuiet { aws cloudformation describe-stack-resources --stack-name $Name --region $Region --profile $Profile --output json }
+        if ($LASTEXITCODE -eq 0 -and $resRaw) {
+            $resObj = ($resRaw -join "`n") | ConvertFrom-Json
+            $failedIds = @($resObj.StackResources | Where-Object { $_.ResourceStatus -eq "DELETE_FAILED" } | ForEach-Object { $_.LogicalResourceId })
+            if ($failedIds.Count -gt 0) {
+                Write-Warning "[CFN] Stack '$Name' stuck in DELETE_FAILED on [$($failedIds -join ', ')]; removing tombstone with --retain-resources..."
+                $null = Invoke-NativeQuiet { aws cloudformation delete-stack --stack-name $Name --region $Region --profile $Profile --retain-resources $failedIds }
+                $null = Invoke-NativeQuiet { aws cloudformation wait stack-delete-complete --stack-name $Name --region $Region --profile $Profile }
+            }
+        }
+    }
 }
 
 function Wait-And-VerifyZeroAwsResources {
@@ -205,6 +251,8 @@ function Wait-CampaignCompletion($cfCfg, [string]$CtrlInstId) {
     Write-Host "[MONITOR] Live Cloudflare dashboard: $dashUrl" -ForegroundColor Cyan
     Write-Host "[MONITOR] Safe to close this terminal or shut down your laptop; re-run .\deploy\aws\run_tenancy_campaign.ps1 anytime to re-attach or pull the final summary." -ForegroundColor Yellow
 
+    $missingStreak = 0
+    $warnedAwsErr = $false
     while ($true) {
         $final = Get-CfFinalBundle $cfCfg
         if ($final -and $final.ready) {
@@ -213,7 +261,8 @@ function Wait-CampaignCompletion($cfCfg, [string]$CtrlInstId) {
             if ($final.status -eq "COMPLETED") { exit 0 } else { exit 1 }
         }
 
-        $ctrlInfo = Get-StackInfo $CtrlStackName
+        $ctrlState = Get-StackState $CtrlStackName
+        $ctrlInfo = $ctrlState.Stack
         $summary = Get-CfSummary $cfCfg
         $ts = Get-Date -Format "HH:mm:ss"
         if ($summary -and $summary.latest) {
@@ -222,20 +271,33 @@ function Wait-CampaignCompletion($cfCfg, [string]$CtrlInstId) {
             $vcnt = if ($lt.verdicts) { ($lt.verdicts.PSObject.Properties | Measure-Object).Count } else { 0 }
             Write-Host "  [$ts] CF status=$($lt.status) active=$activeId verdicts=$vcnt updated=$($lt.updated_at)" -ForegroundColor DarkCyan
         } else {
-            Write-Host "  [$ts] Controller stack status=$(if ($ctrlInfo) { $ctrlInfo.StackStatus } else { 'GONE' })" -ForegroundColor DarkGray
+            $stLbl = if ($ctrlInfo) { $ctrlInfo.StackStatus } elseif ($ctrlState.State -eq "ERROR") { "AWS_CLI_UNAVAILABLE" } else { "GONE" }
+            Write-Host "  [$ts] Controller stack status=$stLbl" -ForegroundColor DarkGray
         }
 
-        if (-not $ctrlInfo) {
-            Start-Sleep -Seconds 5
-            $final2 = Get-CfFinalBundle $cfCfg
-            if ($final2 -and $final2.ready) {
-                Save-FinalBundleLocally $final2
-                Wait-And-VerifyZeroAwsResources
-                if ($final2.status -eq "COMPLETED") { exit 0 } else { exit 1 }
+        if ($ctrlState.State -eq "EXISTS") {
+            $missingStreak = 0
+            $warnedAwsErr = $false
+        } elseif ($ctrlState.State -eq "ERROR") {
+            $missingStreak = 0
+            if (-not $warnedAwsErr) {
+                Write-Warning "Local AWS CLI check unavailable ($($ctrlState.Error)). Remote EC2 controller is unaffected; continuing Cloudflare telemetry poll..."
+                $warnedAwsErr = $true
             }
-            Write-Warning "Controller stack disappeared before final_bundle became ready; auditing remaining AWS resources..."
-            Wait-And-VerifyZeroAwsResources
-            exit 1
+        } elseif ($ctrlState.State -eq "MISSING") {
+            $missingStreak++
+            if ($missingStreak -ge 2) {
+                Start-Sleep -Seconds 5
+                $final2 = Get-CfFinalBundle $cfCfg
+                if ($final2 -and $final2.ready) {
+                    Save-FinalBundleLocally $final2
+                    Wait-And-VerifyZeroAwsResources
+                    if ($final2.status -eq "COMPLETED") { exit 0 } else { exit 1 }
+                }
+                Write-Warning "Controller stack disappeared before final_bundle became ready; auditing remaining AWS resources..."
+                Wait-And-VerifyZeroAwsResources
+                exit 1
+            }
         }
         Start-Sleep -Seconds 60
     }
@@ -277,8 +339,13 @@ if (-not $FreshRun) {
     }
 }
 
-# Check if controller stack is already running -> attach instead of spawning duplicate
+# Clean up dead controller/SUT tombstones automatically; attach only to live controller stacks
 $existingCtrl = Get-StackInfo $CtrlStackName
+if ($existingCtrl -and ($existingCtrl.StackStatus -in @("DELETE_FAILED", "ROLLBACK_COMPLETE", "ROLLBACK_FAILED"))) {
+    Write-Host "[CLEANUP] Removing leftover dead controller stack '$CtrlStackName' ($($existingCtrl.StackStatus))..." -ForegroundColor Yellow
+    Remove-StackAndBucket $CtrlStackName "CtrlBucketName"
+    $existingCtrl = Get-StackInfo $CtrlStackName
+}
 if ($existingCtrl) {
     $outs = Get-OutputMap $existingCtrl
     Write-Host "[ATTACH] Controller stack '$CtrlStackName' already exists ($($existingCtrl.StackStatus))." -ForegroundColor Cyan
@@ -290,6 +357,11 @@ if ($existingCtrl) {
 }
 
 $existingSut = Get-StackInfo $SutStackName
+if ($existingSut -and ($existingSut.StackStatus -in @("DELETE_FAILED", "ROLLBACK_COMPLETE", "ROLLBACK_FAILED"))) {
+    Write-Host "[CLEANUP] Removing leftover dead SUT stack '$SutStackName' ($($existingSut.StackStatus))..." -ForegroundColor Yellow
+    Remove-StackAndBucket $SutStackName "ArtifactBucketName"
+    $existingSut = Get-StackInfo $SutStackName
+}
 if ($existingSut) {
     throw "Stack '$SutStackName' already exists in $Region ($($existingSut.StackStatus)). Run with -Teardown first before launching an autonomous campaign."
 }
@@ -299,11 +371,41 @@ Write-Host "[PREFLIGHT] Verifying c7/m7 parity instance types and Docker images.
 Write-Host "  SUT/LoadGen Parity: DB=$DbInstanceType (2 vCPU), Backend=$BackendInstanceType (2 vCPU), LoadGen=$LoadGenInstanceType (2 vCPU)" -ForegroundColor Gray
 Write-Host "  Controller Node   : $ControllerInstanceType (orchestration only)" -ForegroundColor Gray
 
+# Resolve VPC/Subnet defaults for ap-south-1 or default VPC in target region
+if (-not $VpcId) {
+    if ($Region -eq "ap-south-1") {
+        $VpcId = "vpc-REDACTED"
+    } else {
+        $VpcId = (aws ec2 describe-vpcs --region $Region --profile $Profile --filters "Name=isDefault,Values=true" --query "Vpcs[0].VpcId" --output text).Trim()
+    }
+}
+if (-not $SubnetId) {
+    if ($Region -eq "ap-south-1") {
+        $SubnetId = "subnet-REDACTED"
+    } else {
+        $SubnetId = (aws ec2 describe-subnets --region $Region --profile $Profile --filters "Name=vpc-id,Values=$VpcId" "Name=default-for-az,Values=true" --query "Subnets[0].SubnetId" --output text).Trim()
+    }
+}
+if (-not $VpcId -or $VpcId -eq "None" -or -not $SubnetId -or $SubnetId -eq "None") {
+    throw "Could not resolve VpcId/SubnetId in region '$Region'. Pass -VpcId and -SubnetId explicitly."
+}
+
 # Clear any previous Cloudflare KV campaign bundle/telemetry before starting a new run
 $publishPy = Join-Path $RepoRoot "benchmarks\tenancy\publish_summary.py"
 if (Test-Path $publishPy) {
-    $resetOut = Invoke-NativeQuiet { & python $publishPy --event reset }
-    if ($resetOut) { Write-Host ($resetOut -join "`n") -ForegroundColor DarkCyan }
+    $resetOk = $false
+    for ($att = 1; $att -le 3; $att++) {
+        $resetOut = Invoke-NativeQuiet { & python $publishPy --cf-config $CfConfigPath --event reset }
+        if ($LASTEXITCODE -eq 0) {
+            if ($resetOut) { Write-Host ($resetOut -join "`n") -ForegroundColor DarkCyan }
+            $resetOk = $true
+            break
+        }
+        Start-Sleep -Seconds 3
+    }
+    if (-not $resetOk) {
+        throw "Failed resetting Cloudflare KV telemetry via publish_summary.py after 3 attempts."
+    }
 }
 
 foreach ($tag in @("parity", "tenancy")) {
@@ -343,22 +445,28 @@ $copyPaths = @(
     "benchmarks\tenancy\remote_campaign_runner.py",
     "benchmarks\k6\tenancy_bench.js",
     "benchmarks\k6\orders_bench.js",
-    "deploy\aws\ec2-go-spike.yaml",
-    "temp\tenancy\cf_config.json"
+    "deploy\aws\ec2-go-spike.yaml"
 )
 foreach ($rel in $copyPaths) {
     $src = Join-Path $RepoRoot $rel
     $dst = Join-Path $stage $rel
     Write-Utf8File $dst (Get-Content -Raw -Encoding UTF8 $src)
 }
+Write-Utf8File (Join-Path $stage "temp\tenancy\cf_config.json") (Get-Content -Raw -Encoding UTF8 $CfConfigPath)
 $srcRemote = Join-Path $RepoRoot "benchmarks\tenancy\remote"
 Get-ChildItem -Path $srcRemote -Recurse -File | ForEach-Object {
     $sub = $_.FullName.Substring($srcRemote.Length).TrimStart('\', '/')
     $dst = Join-Path $stage ("benchmarks\tenancy\remote\" + $sub)
     Write-Utf8File $dst (Get-Content -Raw -Encoding UTF8 $_.FullName)
 }
-aws s3 cp $stage "s3://$ctrlBucketActual/ctrl/repo/" --recursive --region $Region --profile $Profile --quiet
+$stageUploaded = $false
+for ($att = 1; $att -le 2; $att++) {
+    aws s3 cp $stage "s3://$ctrlBucketActual/ctrl/repo/" --recursive --region $Region --profile $Profile --quiet
+    if ($LASTEXITCODE -eq 0) { $stageUploaded = $true; break }
+    Start-Sleep -Seconds 3
+}
 Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+if (-not $stageUploaded) { throw "Failed uploading controller bundle to s3://$ctrlBucketActual/ctrl/repo/" }
 
 foreach ($tag in @("parity", "tenancy")) {
     $tar = Join-Path $env:TEMP "argus-go-bench-$tag.tar"; $gz = "$tar.gz"
@@ -366,8 +474,15 @@ foreach ($tag in @("parity", "tenancy")) {
     docker save -o $tar "argus-go-bench:$tag"
     if ($LASTEXITCODE -ne 0) { throw "docker save argus-go-bench:$tag failed" }
     python -c "import gzip, shutil; f_in=open(r'$tar','rb'); f_out=gzip.open(r'$gz','wb',compresslevel=6); shutil.copyfileobj(f_in,f_out); f_in.close(); f_out.close()"
-    aws s3 cp $gz "s3://$ctrlBucketActual/go/argus-go-bench-$tag.tar.gz" --region $Region --profile $Profile --quiet
+    if ($LASTEXITCODE -ne 0) { throw "Failed compressing argus-go-bench:$tag tarball" }
+    $imgUploaded = $false
+    for ($att = 1; $att -le 2; $att++) {
+        aws s3 cp $gz "s3://$ctrlBucketActual/go/argus-go-bench-$tag.tar.gz" --region $Region --profile $Profile --quiet
+        if ($LASTEXITCODE -eq 0) { $imgUploaded = $true; break }
+        Start-Sleep -Seconds 3
+    }
     Remove-Item $tar, $gz -Force -ErrorAction SilentlyContinue
+    if (-not $imgUploaded) { throw "Failed uploading argus-go-bench-$tag.tar.gz to s3://$ctrlBucketActual" }
 }
 
 Write-Host "[LAUNCH] Waiting for SSM agent on controller $ctrlInstId..." -ForegroundColor Cyan
@@ -392,6 +507,7 @@ $runnerCmd = "python3 /opt/argus-ctrl/benchmarks/tenancy/remote_campaign_runner.
     " --suites $Suites --telemetry-interval-min $TelemetryIntervalMinutes --max-campaign-hours $MaxCampaignHours"
 
 $startInv = Invoke-CtrlSsm -InstanceId $ctrlInstId -Commands @(
+    "set -euo pipefail",
     "mkdir -p /opt/argus-ctrl/temp/tenancy /opt/argus-ctrl/docs /opt/argus-ctrl/benchmarks/tenancy/results",
     "aws s3 cp s3://$ctrlBucketActual/ctrl/repo/ /opt/argus-ctrl/ --recursive --quiet",
     "find /opt/argus-ctrl -type f \( -name '*.sh' -o -name '*.py' -o -name '*.sql' -o -name '*.env' -o -name '*.js' \) -exec sed -i 's/\r$//' {} +",

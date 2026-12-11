@@ -17,8 +17,10 @@ while true; do
   TW=$(ss -Htan state time-wait | wc -l)
   NET=$(nstat -az TcpRetransSegs TcpExtListenOverflows TcpExtListenDrops TcpActiveOpens TcpPassiveOpens 2>/dev/null | awk '$1 !~ /^#/ {printf "%s\"%s\":%s", (n++?",":""), $1, $2}')
   RT=$(curl -fsS -m 2 http://127.0.0.1:9001/admin/runtime 2>/dev/null); [ -z "$RT" ] && RT=null
+  MP=$(curl -fsS -m 2 http://127.0.0.1:8025/api/v1/info 2>/dev/null | jq -c '{messages:.Messages,accepted:.RuntimeStats.SMTPAccepted,uptime:.RuntimeStats.Uptime}' 2>/dev/null); [ -z "$MP" ] && MP=null
   CT=$(docker inspect -f '{{.RestartCount}} {{.State.OOMKilled}} {{.State.Running}}' argus-go 2>/dev/null | jq -R -c . ); [ -z "$CT" ] && CT=null
-  echo "{\"ts\":$TS,\"host\":\"backend\",\"cpu\":$VM,\"mem\":$MEM,\"io\":$IO,\"go\":{\"pid\":$PID,\"rss_kb\":$RSS,\"threads\":$THR,\"fds\":$FDS},\"socks\":{\"est_9001\":$S9001,\"est_6432\":$S6432,\"timewait\":$TW},\"net\":{${NET}},\"runtime\":$RT,\"container\":$CT}" >> $OUT
+  CTS=$(docker inspect -f '{{.Name}} {{.RestartCount}} {{.State.OOMKilled}} {{.State.Running}} {{.State.Paused}}' argus-go argus-mailpit 2>/dev/null | jq -R -s -c 'split("\n")|map(select(length>0))'); [ -z "$CTS" ] && CTS='[]'
+  echo "{\"ts\":$TS,\"host\":\"backend\",\"cpu\":$VM,\"mem\":$MEM,\"io\":$IO,\"go\":{\"pid\":$PID,\"rss_kb\":$RSS,\"threads\":$THR,\"fds\":$FDS},\"socks\":{\"est_9001\":$S9001,\"est_6432\":$S6432,\"timewait\":$TW},\"net\":{${NET}},\"runtime\":$RT,\"mailpit\":$MP,\"container\":$CT,\"containers\":$CTS}" >> $OUT
   if [ $((i % 2)) -eq 0 ]; then
     TJ=$(curl -fsS -m 10 'http://127.0.0.1:9001/admin/tenant-stats?min_req=1' 2>/dev/null)
     [ -n "$TJ" ] && echo "{\"ts\":$TS,\"stats\":$TJ}" >> $TSO

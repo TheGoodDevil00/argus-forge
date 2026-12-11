@@ -78,11 +78,13 @@ def main():
     ap.add_argument("--db-tail", default="")
     ap.add_argument("--lg-tail", default="")
     ap.add_argument("--failsafe-epoch", type=int, default=0)
+    ap.add_argument("--cf-config", default="")
     args = ap.parse_args()
 
-    if not CF_CFG_PATH.exists():
+    cfg_path = Path(args.cf_config) if args.cf_config else Path(os.environ["ARGUS_CF_CONFIG"]) if os.environ.get("ARGUS_CF_CONFIG") else CF_CFG_PATH
+    if not cfg_path.exists():
         return  # Telemetry disabled; silently no-op.
-    cfg = json.load(open(CF_CFG_PATH, encoding="utf-8"))
+    cfg = json.load(open(cfg_path, encoding="utf-8"))
     url = cfg["url"].rstrip("/") + "/api/tenancy/ingest"
     token = cfg["token"]
 
