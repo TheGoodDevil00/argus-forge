@@ -65,6 +65,12 @@
         <p>This page must be served over HTTP. Run <code>npm run dev</code> in <code>web/</code> instead of opening the file directly.</p>
       </div>
 
+      <div class="banner tenancy-pulse" id="tenancyPulseBanner" hidden>
+        <span class="banner-tag" id="tenancyPulseTag">Campaign</span>
+        <p id="tenancyPulseText">Tenancy benchmark telemetry available.</p>
+        <a class="btn btn-small" href="./tenancy">Open Grafana view</a>
+      </div>
+
       <section class="kpis" id="overview" aria-label="Session metrics">
         <article class="kpi">
           <p class="kpi-label">Orders captured <span class="kpi-hint">browser</span></p>
@@ -128,15 +134,48 @@
             <div><p class="eyebrow">Browser timing</p><h2>Response latency</h2></div>
             <span class="muted mono" id="sampleCount">0 samples</span>
           </div>
-          <div class="perf-stats">
+          <div class="perf-stats perf-stats-6">
             <div><span class="stat-label">p50</span><strong id="perfP50">—</strong></div>
             <div><span class="stat-label">p95</span><strong id="perfP95">—</strong></div>
+            <div><span class="stat-label">p99</span><strong id="perfP99">—</strong></div>
+            <div><span class="stat-label">avg</span><strong id="perfAvg">—</strong></div>
             <div><span class="stat-label">min</span><strong id="perfMin">—</strong></div>
             <div><span class="stat-label">max</span><strong id="perfMax">—</strong></div>
           </div>
           <div class="spark" id="sparkline" aria-label="Latency over recent requests"></div>
           <div class="last-request" id="lastRequest">
             <p class="empty-inline">Waiting for the first request.</p>
+          </div>
+        </article>
+      </section>
+
+      <section class="grid grid-split" id="telemetry-breakdown" aria-label="Edge telemetry breakdown">
+        <article class="card">
+          <div class="card-head">
+            <div><p class="eyebrow">Latency buckets</p><h2>API timing distribution</h2></div>
+            <span class="muted mono" id="histMeta">0 samples</span>
+          </div>
+          <div class="gf-bars" id="latencyHist"><p class="empty-inline">Send API requests to populate histogram.</p></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div><p class="eyebrow">HTTP &amp; Cloudflare edge</p><h2>Outcome &amp; cache mix</h2></div>
+            <span class="muted mono" id="mixMeta">—</span>
+          </div>
+          <div class="gf-stack">
+            <div>
+              <p class="stat-label">HTTP status mix</p>
+              <div id="statusMix"><p class="empty-inline">No API traffic yet.</p></div>
+            </div>
+            <div>
+              <p class="stat-label">Cache status</p>
+              <div id="cacheMix"><p class="empty-inline">No cache headers captured yet.</p></div>
+            </div>
+            <div>
+              <p class="stat-label">Edge PoP / colo hits</p>
+              <div class="gf-bars" id="popMix"><p class="empty-inline">No colo metadata yet.</p></div>
+            </div>
           </div>
         </article>
       </section>

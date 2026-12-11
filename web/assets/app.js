@@ -2,10 +2,10 @@ import { loadConfig, resolveSettings } from "./config.js";
 import { ApiClient, makeRequestId } from "./api.js";
 import { loadOrders, saveOrders, clearOrders, loadSettings, saveSettings, loadTheme, saveTheme } from "./store.js";
 import {
-  escapeHtml, clamp, ms, msNumber, bytes, timeOfDay, relativeTime, percentile,
-  statusTone, httpTone, pill, cacheLabel, cacheTone,
+  escapeHtml, clamp, ms, msNumber, bytes, timeOfDay, relativeTime, percentile, average,
+  statusTone, httpTone, pill, cacheLabel, cacheTone, shortId,
 } from "./format.js";
-import { sparkline } from "./charts.js";
+import { sparkline, barChart, segmentedBar } from "./charts.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -71,6 +71,7 @@ async function init() {
 
   checkHealth({ silent: true });
   probeEdge({ silent: true });
+  probeTenancyPulse();
   if (state.settings.listPath) loadOrderList({ silent: true });
   scheduleHealth();
 }
@@ -223,6 +224,7 @@ function apiRequests() {
 function renderAll() {
   renderKpis();
   renderPerf();
+  renderTelemetryBreakdown();
   renderOrders();
   renderHealth();
   renderEdge();
@@ -266,20 +268,34 @@ function renderKpis() {
 
 function renderPerf() {
   const requests = apiRequests();
-  const values = requests.map((request) => request.ms).filter(Number.isFinite);
+  const valid = requests.filter((request) => Number.isFinite(request.ms));
+  const values = valid.map((request) => request.ms);
   const p50 = percentile(values, 50);
   const p95 = percentile(values, 95);
+  const p99 = percentile(values, 99);
+  const avg = average(values);
   const min = values.length ? Math.min(...values) : null;
   const max = values.length ? Math.max(...values) : null;
 
   $("#sampleCount").textContent = `${values.length} sample${values.length === 1 ? "" : "s"}`;
   $("#perfP50").textContent = p50 == null ? "—" : `${msNumber(p50)} ms`;
   $("#perfP95").textContent = p95 == null ? "—" : `${msNumber(p95)} ms`;
+  $("#perfP99").textContent = p99 == null ? "—" : `${msNumber(p99)} ms`;
+  $("#perfAvg").textContent = avg == null ? "—" : `${msNumber(avg)} ms`;
   $("#perfMin").textContent = min == null ? "—" : `${msNumber(min)} ms`;
   $("#perfMax").textContent = max == null ? "—" : `${msNumber(max)} ms`;
 
-  const recent = requests.slice(0, 40).reverse().map((request) => request.ms);
-  $("#sparkline").innerHTML = sparkline(recent, { label: "API response latency" });
+  const recent = valid.slice(0, 40).reverse();
+  $("#sparkline").innerHTML = sparkline(
+    recent.map((request) => request.ms),
+    {
+      label: "API response latency",
+      items: recent.map((request) => ({
+        ok: request.ok,
+        tip: `${request.method} ${request.path} · ${request.status || "ERR"} · ${msNumber(request.ms)} ms`,
+      })),
+    },
+  );
 
   const last = requests[0];
   const target = $("#lastRequest");
@@ -288,6 +304,117 @@ function renderPerf() {
     return;
   }
   target.innerHTML = lastRequestMarkup(last);
+}
+
+/**
+ * Render latency bucket histogram, HTTP status mix, Cloudflare cache mix, and edge PoP counts.
+ */
+function renderTelemetryBreakdown() {
+  const api = apiRequests().filter((request) => Number.isFinite(request.ms));
+  $("#histMeta").textContent = `${api.length} sample${api.length === 1 ? "" : "s"}`;
+
+  const buckets = [
+    { label: "< 25 ms", max: 25, tone: "ok", count: 0 },
+    { label: "25-75 ms", max: 75, tone: "ok", count: 0 },
+    { label: "75-150 ms", max: 150, tone: "info", count: 0 },
+    { label: "150-300 ms", max: 300, tone: "warn", count: 0 },
+    { label: "300-1000 ms", max: 1000, tone: "warn", count: 0 },
+    { label: "> 1000 ms", max: Infinity, tone: "bad", count: 0 },
+  ];
+  for (const req of api) {
+    const bucket = buckets.find((entry) => req.ms < entry.max) || buckets[buckets.length - 1];
+    bucket.count += 1;
+  }
+
+  $("#latencyHist").innerHTML = api.length
+    ? barChart({
+      items: buckets.map((bucket) => ({
+        label: bucket.label,
+        value: bucket.count,
+        tone: bucket.count ? bucket.tone : "muted",
+        display: `${bucket.count} (${Math.round((bucket.count / api.length) * 100)}%)`,
+      })),
+      max: Math.max(1, ...buckets.map((bucket) => bucket.count)),
+    })
+    : `<p class="empty-inline">Send API requests to populate histogram.</p>`;
+
+  const allReqs = state.requests;
+  $("#mixMeta").textContent = allReqs.length ? `${allReqs.length} captured` : "—";
+
+  let s2xx = 0;
+  let s4xx = 0;
+  let s5xx = 0;
+  let sOther = 0;
+  const cacheCounts = new Map();
+  const popCounts = new Map();
+
+  for (const req of allReqs) {
+    const code = Number(req.status) || 0;
+    if (code >= 200 && code < 300) s2xx += 1;
+    else if (code >= 400 && code < 500) s4xx += 1;
+    else if (code >= 500 || !req.ok || code === 0) s5xx += 1;
+    else sOther += 1;
+
+    const cacheVal = req.cdn?.cache ? cacheLabel(req.cdn.cache) : null;
+    if (cacheVal) cacheCounts.set(cacheVal, (cacheCounts.get(cacheVal) || 0) + 1);
+    const pop = req.cdn?.pop;
+    if (pop) popCounts.set(pop, (popCounts.get(pop) || 0) + 1);
+  }
+
+  $("#statusMix").innerHTML = allReqs.length
+    ? segmentedBar([
+      { label: "2xx OK", value: s2xx, tone: "ok" },
+      { label: "4xx Client", value: s4xx, tone: "warn" },
+      { label: "5xx / ERR", value: s5xx, tone: "bad" },
+      { label: "3xx / Other", value: sOther, tone: "info" },
+    ])
+    : `<p class="empty-inline">No API traffic yet.</p>`;
+
+  const cacheEntries = Array.from(cacheCounts.entries());
+  $("#cacheMix").innerHTML = cacheEntries.length
+    ? segmentedBar(cacheEntries.map(([label, value]) => ({
+      label,
+      value,
+      tone: label === "HIT" || label === "STALE" || label === "REVALIDATED" ? "ok"
+        : label === "MISS" || label === "EXPIRED" ? "warn" : "muted",
+    })))
+    : `<p class="empty-inline">No cache headers captured yet.</p>`;
+
+  const popItems = Array.from(popCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([pop, count]) => ({ label: pop, value: count, tone: "info", display: String(count) }));
+  $("#popMix").innerHTML = popItems.length
+    ? barChart({ items: popItems, emptyText: "No colo metadata yet." })
+    : `<p class="empty-inline">No colo metadata yet.</p>`;
+}
+
+/**
+ * Silently check whether the Worker has live tenancy campaign telemetry to link to.
+ */
+async function probeTenancyPulse() {
+  if (state.demo || window.location.protocol === "file:") return;
+  try {
+    const res = await fetch("/api/tenancy/summary", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const latest = data?.latest;
+    if (!latest) return;
+    const banner = $("#tenancyPulseBanner");
+    if (!banner) return;
+    const status = String(latest.status || "running").toUpperCase();
+    const verdicts = Array.isArray(latest.verdicts) ? latest.verdicts : [];
+    const passed = verdicts.filter((v) => String(v?.status || "").toLowerCase() === "passed").length;
+    const tag = $("#tenancyPulseTag");
+    tag.textContent = status;
+    tag.className = `banner-tag tone-badge-${status === "FAIL" || status === "FAILED" ? "bad" : status === "PASSED" || status === "PASS" ? "ok" : "info"}`;
+    const runLabel = latest.run_id ? `Run ${shortId(latest.run_id)}` : "Tenancy campaign";
+    const lastVerdict = verdicts.length ? verdicts[verdicts.length - 1]?.name : null;
+    $("#tenancyPulseText").textContent = `${runLabel}: ${passed}/${verdicts.length} tests passed${lastVerdict ? ` · latest ${lastVerdict}` : ""}.`;
+    banner.hidden = false;
+  } catch {
+    // Non-fatal: standalone UI without Worker KV stays quiet.
+  }
 }
 
 function lastRequestMarkup(request) {
@@ -1125,6 +1252,14 @@ function loadDemo() {
 
   $("#demoBanner").hidden = false;
   $("#envLabel").textContent = "demo";
+  const pulse = $("#tenancyPulseBanner");
+  if (pulse) {
+    $("#tenancyPulseTag").textContent = "DEMO";
+    $("#tenancyPulseText").textContent = "Preview multi-tenancy Grafana panels (k6 latency, CPU/IOwait, Go runtime, fault TTR).";
+    const link = pulse.querySelector("a");
+    if (link) link.href = "./tenancy?demo=1";
+    pulse.hidden = false;
+  }
   renderAll();
 }
 

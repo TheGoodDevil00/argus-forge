@@ -46,8 +46,9 @@ for (const targetDir of [distDir, cfAssetsDir]) {
 cpSync(join(webRoot, "worker.mjs"), join(cfBundleDir, "worker.mjs"));
 
 const kvId = (process.env.TENANCY_KV_ID || "").trim();
+const workerName = (process.env.CF_WORKER_NAME || "argus-forge-edge-console").trim();
 const workerCfg = {
-  name: "argus-forge-edge-console",
+  name: workerName,
   compatibilityDate: "2026-12-01",
   workersDev: true,
   assets: {
