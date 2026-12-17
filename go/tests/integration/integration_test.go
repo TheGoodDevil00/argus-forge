@@ -424,10 +424,10 @@ func TestOutboxLeaseExpiryCASBackoffAndDeadLetter(t *testing.T) {
 	<-zombieDone
 
 	type outboxRowState struct {
-		status  string
+		status   string
 		attempts int
-		cv      int
-		lastErr *string
+		cv       int
+		lastErr  *string
 	}
 	st1, err := db.SessionScope(ctx, engine, db.SessionOptions{ReadOnly: true}, func(c context.Context, tx pgx.Tx) (outboxRowState, error) {
 		var r outboxRowState

@@ -104,10 +104,14 @@ async def test_outbox_lease_expiry_cas_backoff_and_dead_letter(pg_engine: Databa
         # Verify row is PENDING with attempts=1, claim_version=2, and next_attempt_at in future (+5s).
         async with session_scope(pg_engine.session_factory) as session:
             row = (
-                await session.execute(
-                    select(outbox_events_table).where(outbox_events_table.c.id == event_id)
+                (
+                    await session.execute(
+                        select(outbox_events_table).where(outbox_events_table.c.id == event_id)
+                    )
                 )
-            ).mappings().one()
+                .mappings()
+                .one()
+            )
             assert row["status"] == OutboxStatus.PENDING.value
             assert row["attempts"] == 1
             assert row["claim_version"] == 2
@@ -127,10 +131,14 @@ async def test_outbox_lease_expiry_cas_backoff_and_dead_letter(pg_engine: Databa
 
         async with session_scope(pg_engine.session_factory) as session:
             row2 = (
-                await session.execute(
-                    select(outbox_events_table).where(outbox_events_table.c.id == event_id)
+                (
+                    await session.execute(
+                        select(outbox_events_table).where(outbox_events_table.c.id == event_id)
+                    )
                 )
-            ).mappings().one()
+                .mappings()
+                .one()
+            )
             assert row2["status"] == OutboxStatus.DEAD_LETTER.value
             assert row2["attempts"] == 2
             assert row2["last_error"] is not None and "boom-2" in str(row2["last_error"])

@@ -127,7 +127,11 @@ class MailSender:
             if self._suppression is not None:
                 # Suppress every hard-bounced address reported by SMTPRecipientsRefused or partial refusal.
                 to_suppress = list(exc.suppress_recipients)
-                if not to_suppress and exc.classification.outcome == SmtpOutcome.SUPPRESS and len(filtered.all_recipients) == 1:
+                if (
+                    not to_suppress
+                    and exc.classification.outcome == SmtpOutcome.SUPPRESS
+                    and len(filtered.all_recipients) == 1
+                ):
                     to_suppress = list(filtered.all_recipients)
                 for bad_addr in to_suppress:
                     await self._suppression.suppress(

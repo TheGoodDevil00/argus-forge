@@ -3,14 +3,12 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import Awaitable, Callable
-from typing import Any, TypeVar
+from typing import Any
 
 from argus_forge.core.clock import DEFAULT_CLOCK, Clock
 from argus_forge.core.context import OperationContext, get_current_context, use_context
 from argus_forge.core.errors import ConfigurationError, OperationCanceledError, OperationTimeoutError
 from argus_forge.core.metrics import NOOP_METRICS, Metrics
-
-T = TypeVar("T")
 
 
 async def _await_all_shielded(*tasks: asyncio.Task[Any]) -> None:

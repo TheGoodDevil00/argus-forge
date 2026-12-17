@@ -42,7 +42,9 @@ def make_test_email(
     )
 
 
-def make_context(*, correlation_id: str = "test-correlation-id", timeout_seconds: float | None = 5.0) -> OperationContext:
+def make_context(
+    *, correlation_id: str = "test-correlation-id", timeout_seconds: float | None = 5.0
+) -> OperationContext:
     return OperationContext.create(correlation_id=correlation_id, timeout_seconds=timeout_seconds)
 
 

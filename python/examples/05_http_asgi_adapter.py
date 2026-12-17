@@ -92,9 +92,7 @@ class OrdersApp:
         try:
             body = await self._read_body(receive)
         except _PayloadTooLargeError:
-            await self._send_json(
-                send, 413, {"error": "Payload too large"}, accept_encoding=accept_encoding
-            )
+            await self._send_json(send, 413, {"error": "Payload too large"}, accept_encoding=accept_encoding)
             return
 
         with use_context(ctx):
@@ -126,18 +124,25 @@ class OrdersApp:
                         send, 400, {"error": "Invalid JSON body"}, accept_encoding=accept_encoding
                     )
                     return
-                if not isinstance(payload, dict) or not isinstance(payload.get("sku"), str) or not payload["sku"]:
+                if (
+                    not isinstance(payload, dict)
+                    or not isinstance(payload.get("sku"), str)
+                    or not payload["sku"]
+                ):
                     await self._send_json(
                         send, 400, {"error": "Missing or invalid sku"}, accept_encoding=accept_encoding
                     )
                     return
                 sku = payload["sku"]
                 try:
+
                     async def _create_order(session: Any) -> dict[str, Any]:
                         order_id = (
                             await session.execute(insert(_orders).values(sku=sku).returning(_orders.c.id))
                         ).scalar_one()
-                        await self._outbox.enqueue(session, topic="order.created", payload={"order_id": order_id})
+                        await self._outbox.enqueue(
+                            session, topic="order.created", payload={"order_id": order_id}
+                        )
                         return {"order_id": int(order_id), "sku": sku}
 
                     result = await execute_idempotent_tx(

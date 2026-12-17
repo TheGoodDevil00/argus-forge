@@ -26,7 +26,9 @@ async def test_deadlock_recovery(pg_engine: DatabaseEngine) -> None:
     try:
         async with pg_engine.session_factory() as s:
             async with s.begin():
-                await s.execute(insert(_accounts).values([{"id": 1, "balance": 100}, {"id": 2, "balance": 100}]))
+                await s.execute(
+                    insert(_accounts).values([{"id": 1, "balance": 100}, {"id": 2, "balance": 100}])
+                )
 
         barrier = asyncio.Barrier(2)
         retries = 0

@@ -766,15 +766,8 @@ async fn rate_limiter_bounded_keys_and_ttl_validation() {
 
     // Repeated access on a hot bounded key set must not grow unbounded or fail eviction.
     let clk = Arc::new(FakeClock::new(0.0, None, false));
-    let rl = TokenBucketRateLimiter::new(
-        1000.0,
-        10.0,
-        "hot-lru",
-        Some(2),
-        Some(clk.clone()),
-        None,
-    )
-    .unwrap();
+    let rl = TokenBucketRateLimiter::new(1000.0, 10.0, "hot-lru", Some(2), Some(clk.clone()), None)
+        .unwrap();
     for _ in 0..1500 {
         clk.advance(0.01);
         let d1 = rl.allow("hot-a", 0.01).await.unwrap();
@@ -952,7 +945,10 @@ async fn mail_attachment_storage_uri_offload() {
         None,
     )
     .unwrap();
-    assert_eq!(att.storage_uri.as_deref(), Some("s3://argus-bucket/doc.pdf"));
+    assert_eq!(
+        att.storage_uri.as_deref(),
+        Some("s3://argus-bucket/doc.pdf")
+    );
 
     let event = OutboxEvent {
         id: 1,
@@ -991,8 +987,11 @@ async fn mail_attachment_storage_uri_offload() {
 
 #[test]
 fn rust_streaming_cursor_sql_builder() {
-    let (decl, fetch, close) =
-        argus_forge::data::streaming::build_cursor_sql("argus_cur_1234", "SELECT id FROM items", 250);
+    let (decl, fetch, close) = argus_forge::data::streaming::build_cursor_sql(
+        "argus_cur_1234",
+        "SELECT id FROM items",
+        250,
+    );
     assert_eq!(
         decl,
         "DECLARE argus_cur_1234 NO SCROLL CURSOR FOR SELECT id FROM items"

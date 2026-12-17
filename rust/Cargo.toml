@@ -3,8 +3,13 @@ name = "argus-forge"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Framework-agnostic Rust starter kit of production backend primitives for Postgres, SMTP, high-concurrency control, and data-intensive pipelines."
+description = "Framework-agnostic Rust backend primitives for Postgres, PgBouncer, SMTP, high-concurrency control, and data pipelines."
 license = "MIT"
+readme = "README.md"
+repository = "https://github.com/TheGoodDevil00/argus-forge"
+documentation = "https://github.com/TheGoodDevil00/argus-forge/tree/master/spec"
+keywords = ["postgres", "pgbouncer", "outbox", "idempotency", "resilience"]
+categories = ["asynchronous", "database", "network-programming"]
 
 [lib]
 name = "argus_forge"

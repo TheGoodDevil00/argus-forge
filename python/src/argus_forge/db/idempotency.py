@@ -1,7 +1,6 @@
 # Postgres-backed IdempotencyStore adapter living cleanly inside db/ without cross-layer cycles.
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 from collections.abc import Awaitable, Callable, Mapping
@@ -12,6 +11,7 @@ from typing import Any, TypeVar
 from sqlalchemy import (
     Column,
     DateTime,
+    Index,
     MetaData,
     RowMapping,
     String,
@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from argus_forge.core.clock import DEFAULT_CLOCK, Clock
 from argus_forge.core.errors import ConfigurationError, ConflictError, IdempotencyConflictError
+from argus_forge.core.idempotency import compute_request_hash as _canonical_request_hash
 from argus_forge.core.metrics import NOOP_METRICS, Metrics
 
 from .session import IsolationLevel, session_scope
@@ -47,6 +48,7 @@ idempotency_keys_table = Table(
     Column("response_json", String, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("expires_at", DateTime(timezone=True), nullable=False),
+    Index("ix_argus_idempotency_expires_at", "expires_at"),
 )
 
 
@@ -64,21 +66,6 @@ class PgIdempotencyRecord:
 class PgAcquireOutcome:
     acquired: bool
     record: PgIdempotencyRecord | None = None
-
-
-def _canonical_request_hash(payload: Any) -> str:
-    # Mirror concurrency/idempotency.compute_request_hash without breaking db/import-linter boundaries.
-    try:
-        canonical = json.dumps(
-            payload,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        ).encode("utf-8")
-    except (TypeError, ValueError) as exc:
-        raise ConfigurationError("Idempotency request_payload must be canonical JSON serializable") from exc
-    return hashlib.sha256(canonical).hexdigest()
 
 
 def _serialize_response_json(payload: Any) -> str:
@@ -210,10 +197,14 @@ class PostgresIdempotencyStore:
                     return _row_to_outcome(row)
                 # Under READ COMMITTED, a second SELECT in the same session refreshes the statement snapshot after peer commit.
                 fallback_row = (
-                    await session.execute(
-                        select(idempotency_keys_table).where(idempotency_keys_table.c.key == key)
+                    (
+                        await session.execute(
+                            select(idempotency_keys_table).where(idempotency_keys_table.c.key == key)
+                        )
                     )
-                ).mappings().one_or_none()
+                    .mappings()
+                    .one_or_none()
+                )
                 if fallback_row is not None:
                     return _row_to_outcome(fallback_row, acquired_override=False)
         raise ConflictError(
@@ -266,8 +257,10 @@ class PostgresIdempotencyStore:
         if batch_size < 1:
             raise ConfigurationError("batch_size must be >= 1", details={"batch_size": batch_size})
         now_expr = func.clock_timestamp() if self._clock is DEFAULT_CLOCK else self._clock.utc_now()
-        stale_keys = select(idempotency_keys_table.c.key).where(idempotency_keys_table.c.expires_at <= now_expr).limit(
-            batch_size
+        stale_keys = (
+            select(idempotency_keys_table.c.key)
+            .where(idempotency_keys_table.c.expires_at <= now_expr)
+            .limit(batch_size)
         )
         async with session_scope(self._session_factory) as session:
             res = await session.execute(
@@ -319,10 +312,14 @@ async def execute_idempotent_tx(
             elif can_reselect_in_tx:
                 # Under READ COMMITTED, re-read immediately inside the same session after peer commit.
                 fallback_row = (
-                    await session.execute(
-                        select(idempotency_keys_table).where(idempotency_keys_table.c.key == key)
+                    (
+                        await session.execute(
+                            select(idempotency_keys_table).where(idempotency_keys_table.c.key == key)
+                        )
                     )
-                ).mappings().one_or_none()
+                    .mappings()
+                    .one_or_none()
+                )
                 if fallback_row is not None:
                     outcome = _row_to_outcome(fallback_row, acquired_override=False)
 

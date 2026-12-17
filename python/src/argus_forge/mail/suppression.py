@@ -129,9 +129,7 @@ class PostgresSuppressionStore:
     async def unsuppress(self, email: str) -> None:
         normalized = normalize_email(email)
         async with session_scope(self._session_factory) as session:
-            await session.execute(
-                delete(suppressions_table).where(suppressions_table.c.email == normalized)
-            )
+            await session.execute(delete(suppressions_table).where(suppressions_table.c.email == normalized))
 
 
 __all__ = [

@@ -471,10 +471,11 @@ impl IdempotencyStore for PostgresIdempotencyStore {
         request_hash: &str,
         ttl_seconds: f64,
     ) -> ArgusResult<AcquireOutcome> {
-        let out = PostgresIdempotencyStore::try_acquire(self, key, request_hash, ttl_seconds).await?;
+        let out =
+            PostgresIdempotencyStore::try_acquire(self, key, request_hash, ttl_seconds).await?;
         let record = out.record.map(|r| {
-            let status = IdempotencyStatus::parse(&r.status)
-                .unwrap_or(IdempotencyStatus::InProgress);
+            let status =
+                IdempotencyStatus::parse(&r.status).unwrap_or(IdempotencyStatus::InProgress);
             IdempotencyRecord {
                 key: r.key,
                 request_hash: r.request_hash,

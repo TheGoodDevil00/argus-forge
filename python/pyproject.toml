@@ -7,10 +7,34 @@ name = "argus-forge"
 version = "0.1.0"
 description = "Reusable async-first backend primitives for Postgres, SMTP, high concurrency, and data-intensive pipelines."
 readme = "README.md"
-license = { file = "../LICENSE" }
+license = "MIT"
 requires-python = ">=3.12"
 authors = [
     { name = "Hitesh Patil", email = "hitesh.200711@gmail.com" },
+]
+keywords = [
+    "async",
+    "postgresql",
+    "pgbouncer",
+    "outbox",
+    "idempotency",
+    "circuit-breaker",
+    "rate-limiter",
+    "smtp",
+    "backend",
+    "resilience",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
 ]
 dependencies = [
     "aiosmtplib>=3.0.0",
@@ -19,6 +43,12 @@ dependencies = [
     "jinja2>=3.1.4",
     "sqlalchemy[asyncio]>=2.0.30",
 ]
+
+[project.urls]
+Homepage = "https://github.com/TheGoodDevil00/argus-forge"
+Repository = "https://github.com/TheGoodDevil00/argus-forge"
+Documentation = "https://github.com/TheGoodDevil00/argus-forge/tree/master/spec"
+Issues = "https://github.com/TheGoodDevil00/argus-forge/issues"
 
 [project.optional-dependencies]
 dev = [

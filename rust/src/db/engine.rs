@@ -464,7 +464,9 @@ impl DatabaseEngine {
 
         for _ in 0..max_attempts {
             let obj = pool.get().await.map_err(|e| {
-                ArgusError::external_dependency(format!("Failed to acquire Postgres connection: {e}"))
+                ArgusError::external_dependency(format!(
+                    "Failed to acquire Postgres connection: {e}"
+                ))
             })?;
             if let Some(max_age) = recycle_after
                 && deadpool_postgres::Object::metrics(&obj).created.elapsed() >= max_age

@@ -21,5 +21,5 @@ Provide lifecycle-managed PostgreSQL connection pools with safe defaults for bot
 5. **TLS:** Respect DSN `sslmode` (`disable`, `prefer`, `require`, `verify-full`) and optional root CA certificate paths.
 
 ## SQLSTATE Classification & Transaction Retry (`tx_retry`)
-- Retryable transient SQLSTATEs: `40001` (`serialization_failure`), `40P01` (`deadlock_detected`), `55P03` (`lock_not_available`), `57014` (`query_canceled` / statement timeout), `08000`/`08003`/`08006` (connection errors), `57P01`/`57P02`/`57P03` (admin/crash shutdown).
-- `run_in_tx_with_retry` maps `40001` and `40P01` to `ConflictError` (`CONFLICT`, `retryable=true`) and retries with backoff.
+- Core retryable concurrency SQLSTATEs: `40001` (`serialization_failure`) and `40P01` (`deadlock_detected`). Implementations may also classify connection/lock-timeout SQLSTATEs (`55P03`, `57014`, `08000`/`08003`/`08006`, `57P01`–`57P03`) as transient at the engine or transport boundary.
+- `run_in_tx_with_retry` retries `40001` and `40P01` with backoff (wrapping or surfacing `RetryExhaustedError` once retry attempts are exhausted).

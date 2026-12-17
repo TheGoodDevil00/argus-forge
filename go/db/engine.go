@@ -36,16 +36,16 @@ type DatabaseSettings struct {
 // DefaultDatabaseSettings applies Argus Forge defaults to DatabaseSettings.
 func DefaultDatabaseSettings(dsn core.SecretStr) DatabaseSettings {
 	return DatabaseSettings{
-		DSN:                dsn,
-		PoolSize:           10,
-		MaxOverflow:        10,
-		PoolTimeoutSeconds: 10.0,
-		PoolRecycleSeconds: 1800,
-		PoolPrePing:        true,
-		StatementTimeoutMS: 15_000,
-		LockTimeoutMS:      5_000,
-		ApplicationName:    "argus-forge",
-		StatementCacheSize: 100,
+		DSN:                        dsn,
+		PoolSize:                   10,
+		MaxOverflow:                10,
+		PoolTimeoutSeconds:         10.0,
+		PoolRecycleSeconds:         1800,
+		PoolPrePing:                true,
+		StatementTimeoutMS:         15_000,
+		LockTimeoutMS:              5_000,
+		ApplicationName:            "argus-forge",
+		StatementCacheSize:         100,
 		PreparedStatementCacheSize: 100,
 	}
 }
@@ -231,10 +231,10 @@ func NewDatabaseEngine(
 	}, nil
 }
 
-func (e *DatabaseEngine) Name() string                  { return e.name }
-func (e *DatabaseEngine) Pool() *pgxpool.Pool           { return e.pool }
-func (e *DatabaseEngine) Settings() DatabaseSettings    { return e.settings }
-func (e *DatabaseEngine) PgBouncerTimeoutSQL() string   { return e.pgbouncerTimeoutSQL }
+func (e *DatabaseEngine) Name() string                { return e.name }
+func (e *DatabaseEngine) Pool() *pgxpool.Pool         { return e.pool }
+func (e *DatabaseEngine) Settings() DatabaseSettings  { return e.settings }
+func (e *DatabaseEngine) PgBouncerTimeoutSQL() string { return e.pgbouncerTimeoutSQL }
 func (e *DatabaseEngine) AcquireTimeout() time.Duration {
 	if e.settings.PoolTimeoutSeconds <= 0 {
 		return 0

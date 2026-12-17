@@ -16,16 +16,17 @@ from argus_forge.core.errors import (
 )
 from argus_forge.core.metrics import NOOP_METRICS, Metrics
 
-T=TypeVar("T")
+T = TypeVar("T")
 
-#isolating concurrency per downstream dep with bounded wait time and metrics
+
+# isolating concurrency per downstream dep with bounded wait time and metrics
 class ConcurrencyLimiter:
     def __init__(
         self,
         max_concurrency: int,
         *,
         name: str = "default",
-        #None waits until a slot opens (or OperationContext expires); 0.0 would shed immediately when full
+        # None waits until a slot opens (or OperationContext expires); 0.0 would shed immediately when full
         wait_timeout_seconds: float | None = None,
         clock: Clock = DEFAULT_CLOCK,
         metrics: Metrics = NOOP_METRICS,
@@ -35,7 +36,9 @@ class ConcurrencyLimiter:
                 "max_concurrency must be >= 1",
                 details={"max_concurrency": max_concurrency},
             )
-        if wait_timeout_seconds is not None and (not math.isfinite(wait_timeout_seconds) or wait_timeout_seconds < 0):
+        if wait_timeout_seconds is not None and (
+            not math.isfinite(wait_timeout_seconds) or wait_timeout_seconds < 0
+        ):
             raise ConfigurationError(
                 "wait_timeout_seconds must be a finite number >= 0",
                 details={"wait_timeout_seconds": wait_timeout_seconds},
@@ -51,7 +54,7 @@ class ConcurrencyLimiter:
     @property
     def name(self) -> str:
         return self._name
-        
+
     @property
     def max_concurrency(self) -> int:
         return self._max_concurrency
@@ -59,18 +62,18 @@ class ConcurrencyLimiter:
     @property
     def wait_timeout_seconds(self) -> float | None:
         return self._wait_timeout_seconds
-        
+
     @property
     def in_flight(self) -> int:
         return self._in_flight
 
     @property
     def available(self) -> int:
-        #clamped at 0 so transient gauge reads never report negative capacity
+        # clamped at 0 so transient gauge reads never report negative capacity
         return max(0, self._max_concurrency - self._in_flight)
 
     async def _acquire_permit(self, *, ctx: OperationContext | None) -> None:
-        #fast path when capacity is available, acquire immediately without spawning extra waiter tasks
+        # fast path when capacity is available, acquire immediately without spawning extra waiter tasks
         if not self._semaphore.locked():
             await self._semaphore.acquire()
             return
@@ -79,10 +82,10 @@ class ConcurrencyLimiter:
         if ctx is not None:
             remaining = ctx.remaining_seconds(clock=self._clock)
             if remaining is not None:
-                #nevr wait longer than caller's remaining e2e request deadline
+                # Never wait longer than the caller's remaining end-to-end request deadline.
                 effective_wait = remaining if effective_wait is None else min(effective_wait, remaining)
 
-        #shed load right away instead of racing asyncio.timeout(0.0) when 0 wait budget remains
+        # shed load right away instead of racing asyncio.timeout(0.0) when 0 wait budget remains
         if effective_wait is not None and effective_wait <= 0:
             self._metrics.increment("limiter_rejected_total", tags={"limiter": self._name})
             raise BackpressureError(
@@ -100,7 +103,7 @@ class ConcurrencyLimiter:
         try:
             async with timer:
                 await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
-            if acquire_task.done() and not acquire_task.cancelled()  and acquire_task.exception() is None:
+            if acquire_task.done() and not acquire_task.cancelled() and acquire_task.exception() is None:
                 acquired = True
                 return
             if cancel_task is not None and cancel_task.done():
@@ -117,7 +120,7 @@ class ConcurrencyLimiter:
                 if ctx is not None and ctx.is_expired(clock=self._clock):
                     raise OperationTimeoutError(
                         "Operation deadline expired while waiting for concurrency slot",
-                        details={"limiter": self._name, "correlation_id": ctx.correlation_id}
+                        details={"limiter": self._name, "correlation_id": ctx.correlation_id},
                     ) from exc
                 raise BackpressureError(
                     f"Timed out waiting for concurrency slot on {self._name!r}",
@@ -128,17 +131,22 @@ class ConcurrencyLimiter:
             for task in wait_set:
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(*wait_set, return_exceptions=True) 
-            #critical race guard: if acquire_task took a permit on the exact tick timeout/cancel fired
-            #release it immediately so bulkhead capacity never leaks permanently
-            if not acquired and acquire_task.done() and not acquire_task.cancelled() and acquire_task.exception() is None:
+            await asyncio.gather(*wait_set, return_exceptions=True)
+            # critical race guard: if acquire_task took a permit on the exact tick timeout/cancel fired
+            # release it immediately so bulkhead capacity never leaks permanently
+            if (
+                not acquired
+                and acquire_task.done()
+                and not acquire_task.cancelled()
+                and acquire_task.exception() is None
+            ):
                 self._semaphore.release()
 
     @asynccontextmanager
     async def acquire(self, *, context: OperationContext | None = None) -> AsyncIterator[None]:
         ctx = get_current_context() if context is None else context
         if ctx is not None:
-            #fail fast before joining semaphore queue if already canceled or expired
+            # fail fast before joining semaphore queue if already canceled or expired
             ctx.check_active(clock=self._clock)
 
         await self._acquire_permit(ctx=ctx)
@@ -147,10 +155,9 @@ class ConcurrencyLimiter:
         try:
             yield
         finally:
-            #always release permit and decrement gauge even if the guarded coroutine raises or gets cancelled
+            # always release permit and decrement gauge even if the guarded coroutine raises or gets cancelled
             self._in_flight -= 1
-            self._metrics.gauge("limiter_in_flight",
-                float(self._in_flight), tags={"limiter": self._name})
+            self._metrics.gauge("limiter_in_flight", float(self._in_flight), tags={"limiter": self._name})
             self._semaphore.release()
 
     async def run(
@@ -162,7 +169,8 @@ class ConcurrencyLimiter:
         async with self.acquire(context=context):
             return await fn()
 
-#central registry managing isolated bulkheads per dep like postgres, smtp, webhook 
+
+# central registry managing isolated bulkheads per dep like postgres, smtp, webhook
 class BulkheadRegistry:
     def __init__(
         self,
@@ -172,19 +180,22 @@ class BulkheadRegistry:
     ) -> None:
         self._clock = clock
         self._metrics = metrics
-        self._limiters: dict[str, ConcurrencyLimiter] ={}
+        self._limiters: dict[str, ConcurrencyLimiter] = {}
 
     def get_or_create(
         self,
         name: str,
         *,
         max_concurrency: int,
-        wait_timeout_seconds: float | None=None,
+        wait_timeout_seconds: float | None = None,
     ) -> ConcurrencyLimiter:
         existing = self._limiters.get(name)
         if existing is not None:
-            #fails fast if 2 modules declare different limits for the same dep name
-            if existing.max_concurrency != max_concurrency or existing.wait_timeout_seconds != wait_timeout_seconds:
+            # fails fast if 2 modules declare different limits for the same dep name
+            if (
+                existing.max_concurrency != max_concurrency
+                or existing.wait_timeout_seconds != wait_timeout_seconds
+            ):
                 raise ConfigurationError(
                     f"Bulkhead {name!r} already registered with different settings",
                     details={
@@ -207,8 +218,8 @@ class BulkheadRegistry:
         return limiter
 
     def snapshot(self) -> dict[str, dict[str, int]]:
-        #exposes live saturation across all bulkheads for /health or debug endpoints
-        return{
+        # exposes live saturation across all bulkheads for /health or debug endpoints
+        return {
             name: {
                 "max_concurrency": limiter.max_concurrency,
                 "in_flight": limiter.in_flight,
@@ -216,6 +227,7 @@ class BulkheadRegistry:
             }
             for name, limiter in self._limiters.items()
         }
+
 
 __all__ = [
     "BulkheadRegistry",

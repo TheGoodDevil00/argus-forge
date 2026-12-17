@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from argus_forge.concurrency.idempotency import compute_request_hash
+from argus_forge.concurrency.idempotency import compute_request_hash as concurrency_request_hash
 from argus_forge.concurrency.rate_limiter import TokenBucketRateLimiter
 from argus_forge.core.errors import (
     ArgusError,
@@ -30,7 +30,7 @@ from argus_forge.core.errors import (
     TransientError,
     http_status_for_error,
 )
-from argus_forge.db.idempotency import _canonical_request_hash
+from argus_forge.core.idempotency import compute_request_hash
 from argus_forge.db.pagination import CursorDirection, decode_cursor, encode_cursor
 from argus_forge.mail.classify import classify_smtp_reply
 from argus_forge.resilience.backoff import (
@@ -197,7 +197,10 @@ async def verify_rate_limiter_vectors(*, conformance_dir: Path | None = None) ->
         decision = await limiter.allow(str(step["key"]), tokens=float(step["tokens"]))
         assert decision.allowed is bool(step["expected_allowed"]), (step, decision)
         assert abs(decision.remaining - float(step["expected_remaining"])) < 1e-6, (step, decision)
-        assert abs(decision.retry_after_seconds - float(step["expected_retry_after"])) < 1e-6, (step, decision)
+        assert abs(decision.retry_after_seconds - float(step["expected_retry_after"])) < 1e-6, (
+            step,
+            decision,
+        )
 
 
 def _hydrate_vector_value(raw: Any) -> Any:
@@ -253,12 +256,12 @@ def verify_idempotency_vectors(*, conformance_dir: Path | None = None) -> None:
     data = load_vectors("idempotency.vectors.json", conformance_dir=conformance_dir)
     for case in data["cases"]:
         digest = compute_request_hash(case["payload"])
-        db_digest = _canonical_request_hash(case["payload"])
+        compat_digest = concurrency_request_hash(case["payload"])
         assert digest == case["expected_sha256"], (case["name"], digest)
-        assert db_digest == case["expected_sha256"], (case["name"], db_digest)
+        assert compat_digest == case["expected_sha256"], (case["name"], compat_digest)
 
     for bad in ({"bad": {1, 2}}, {"bad": float("nan")}):
-        for fn in (compute_request_hash, _canonical_request_hash):
+        for fn in (compute_request_hash, concurrency_request_hash):
             try:
                 fn(bad)
                 raise AssertionError(f"Expected ConfigurationError for non-JSON payload {bad!r}")

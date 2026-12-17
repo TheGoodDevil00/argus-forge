@@ -107,7 +107,9 @@ async def test_worker_pool_single_flight_and_idempotency() -> None:
         await task
 
     # Key must have been released cleanly despite cancellation, so retrying succeeds.
-    res = await idem.execute("cancel-key", request_payload={"x": 1}, fn=lambda: asyncio.sleep(0, result={"done": 2}))
+    res = await idem.execute(
+        "cancel-key", request_payload={"x": 1}, fn=lambda: asyncio.sleep(0, result={"done": 2})
+    )
     assert res == {"done": 2}
     with pytest.raises(IdempotencyConflictError):
         await idem.execute("cancel-key", request_payload={"x": 99}, fn=slow_op)

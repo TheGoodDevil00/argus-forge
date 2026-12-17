@@ -5,6 +5,10 @@ on:
     branches: [master, main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   python-quality:
     runs-on: ubuntu-latest
@@ -21,45 +25,75 @@ jobs:
         run: uv sync --extra dev
       - name: Lint (ruff)
         run: uv run ruff check src tests examples ../benchmarks
+      - name: Format check (ruff)
+        run: uv run ruff format --check src tests examples
       - name: Typecheck (mypy)
         run: uv run mypy src
       - name: Architecture boundaries (import-linter)
         run: uv run lint-imports
       - name: Unit, conformance, and stress tests
         run: uv run pytest tests/unit tests/conformance tests/stress
+      - name: Benchmark harness unit tests
+        working-directory: .
+        env:
+          PYTHONPATH: "."
+        run: python/.venv/bin/python -m unittest discover -s benchmarks/tenancy -p "test_*.py" -v
 
   go-quality:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: go-implementation
+        working-directory: go
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go-implementation/go.mod
+          go-version-file: go/go.mod
+      - name: Format check (gofmt)
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
       - name: Go vet
         run: go vet ./...
-      - name: Unit, conformance, and stress tests (-race)
-        run: go test -race ./tests/unit ./tests/conformance ./tests/stress
+      - name: Unit, conformance, stress, example, and bench tests (-race)
+        run: go test -race ./tests/unit ./tests/conformance ./tests/stress ./examples/... ./benchmarks/...
 
   rust-quality:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: rust-implementation
+        working-directory: rust
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust-implementation
+          workspaces: rust
+      - name: Format check (rustfmt)
+        run: cargo fmt --check
       - name: Clippy (-D warnings)
         run: cargo clippy --all-targets -- -D warnings
       - name: Unit, conformance, architecture, and stress tests
         run: cargo test --tests
+
+  web-quality:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Syntax check (Edge Console & Worker)
+        run: npm run check
 
   integration:
     runs-on: ubuntu-latest
@@ -103,11 +137,11 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go-implementation/go.mod
+          go-version-file: go/go.mod
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust-implementation
+          workspaces: rust
       - name: Install Python dependencies
         working-directory: python
         run: uv sync --extra dev
@@ -129,7 +163,7 @@ jobs:
           ARGUS_TEST_SMTP_PORT: "1025"
         run: uv run pytest tests/integration/test_keyset_pagination.py tests/integration/test_outbox_skip_locked.py tests/integration/test_pg_idempotency.py
       - name: Go integration tests (direct Postgres + Mailpit)
-        working-directory: go-implementation
+        working-directory: go
         env:
           ARGUS_RUN_INTEGRATION: "1"
           ARGUS_TEST_DB_DSN: postgresql://argus:argus@localhost:5432/argus_forge
@@ -137,7 +171,7 @@ jobs:
           ARGUS_TEST_SMTP_PORT: "1025"
         run: go test -race ./tests/integration -count=1
       - name: Go integration tests (PgBouncer transaction pooling)
-        working-directory: go-implementation
+        working-directory: go
         env:
           ARGUS_RUN_INTEGRATION: "1"
           ARGUS_TEST_DB_DSN: postgresql://argus:argus@localhost:6432/argus_forge
@@ -146,7 +180,7 @@ jobs:
           ARGUS_TEST_SMTP_PORT: "1025"
         run: go test -race ./tests/integration -count=1
       - name: Rust integration tests (direct Postgres + Mailpit)
-        working-directory: rust-implementation
+        working-directory: rust
         env:
           ARGUS_RUN_INTEGRATION: "1"
           ARGUS_DB_DSN: postgresql://argus:argus@localhost:5432/argus_forge
@@ -154,7 +188,7 @@ jobs:
           ARGUS_SMTP_PORT: "1025"
         run: cargo test --test integration -- --ignored --test-threads=1
       - name: Rust integration tests (PgBouncer transaction pooling)
-        working-directory: rust-implementation
+        working-directory: rust
         env:
           ARGUS_RUN_INTEGRATION: "1"
           ARGUS_DB_DSN: postgresql://argus:argus@localhost:6432/argus_forge

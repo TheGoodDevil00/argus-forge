@@ -22,7 +22,7 @@ class RateLimitExceededError(TransientError):
         retry_after_seconds: float,
         key: str = "default",
     ) -> None:
-        #surfaces exact wait hint for retry-after headers or upstream schedulers
+        # surfaces exact wait hint for retry-after headers or upstream schedulers
         self.retry_after_seconds = retry_after_seconds
         self.key = key
         super().__init__(
@@ -30,18 +30,20 @@ class RateLimitExceededError(TransientError):
             details={"key": key, "retry_after_seconds": retry_after_seconds},
         )
 
+
 @dataclass(frozen=True, slots=True)
 class RateLimitDecision:
     allowed: bool
     remaining: float
     retry_after_seconds: float
 
+
 @runtime_checkable
 class RateLimiter(Protocol):
-    #non blocking check-and-consume: ideal for API gateways returning 429 immediately
+    # non blocking check-and-consume: ideal for API gateways returning 429 immediately
     async def allow(self, key: str = "default", *, tokens: float = 1.0) -> RateLimitDecision: ...
 
-    #optionally waits until tokens refill or fails fast if deadline is too short
+    # optionally waits until tokens refill or fails fast if deadline is too short
     async def acquire(
         self,
         key: str = "default",
@@ -51,10 +53,12 @@ class RateLimiter(Protocol):
         context: OperationContext | None = None,
     ) -> RateLimitDecision: ...
 
+
 @dataclass(slots=True)
 class _Bucket:
     tokens: float
     last_refill: float
+
 
 class TokenBucketRateLimiter:
     def __init__(
@@ -97,7 +101,7 @@ class TokenBucketRateLimiter:
                 "tokens must be a finite number > 0",
                 details={"tokens": tokens},
             )
-        #reject upfront rather than looping forever in acquire(wait=True) when a req asks for > capacity
+        # reject upfront rather than looping forever in acquire(wait=True) when a req asks for > capacity
         if tokens > self._capacity:
             raise ConfigurationError(
                 "Requested tokens cannot exceed bucket capacity",
@@ -111,7 +115,7 @@ class TokenBucketRateLimiter:
         if bucket is None:
             if self._max_keys is not None and len(self._buckets) >= self._max_keys:
                 self._buckets.popitem(last=False)
-            #start with new key with a full burst capacity rather than throttling cold callers immediately
+            # start with new key with a full burst capacity rather than throttling cold callers immediately
             bucket = _Bucket(tokens=self._capacity, last_refill=now)
             self._buckets[key] = bucket
             return bucket
@@ -120,25 +124,23 @@ class TokenBucketRateLimiter:
         elapsed = max(0.0, now - bucket.last_refill)
         if elapsed > 0:
             bucket.tokens = min(self._capacity, bucket.tokens + elapsed * self._rate)
-            bucket.last_refill = now 
+            bucket.last_refill = now
         return bucket
 
     async def allow(self, key: str = "default", *, tokens: float = 1.0) -> RateLimitDecision:
         self._validate_tokens(tokens)
-        #synchronous refill + deduct between awaits is atomic on the single threaded asyncio loop
+        # synchronous refill + deduct between awaits is atomic on the single threaded asyncio loop
         bucket = self._refill(key, self._clock.monotonic())
         # Tolerate tiny IEEE-754 rounding error so sleeping the exact retry_after
         # never leaves a sub-ULP deficit that spins acquire(wait=True) forever.
         if bucket.tokens + tokens * 1e-9 >= tokens:
             bucket.tokens = max(0.0, bucket.tokens - tokens)
-            self._metrics.increment("rate_limiter_allowed_total",
-                tags={"limiter": self._name})
+            self._metrics.increment("rate_limiter_allowed_total", tags={"limiter": self._name})
             return RateLimitDecision(allowed=True, remaining=bucket.tokens, retry_after_seconds=0.0)
 
         deficit = max(0.0, tokens - bucket.tokens)
         retry_after = deficit / self._rate
-        self._metrics.increment("rate_limiter_throttled_total",
-            tags={"limiter": self._name})
+        self._metrics.increment("rate_limiter_throttled_total", tags={"limiter": self._name})
         return RateLimitDecision(allowed=False, remaining=bucket.tokens, retry_after_seconds=retry_after)
 
     async def _sleep_wait(self, seconds: float, *, ctx: OperationContext | None) -> None:
@@ -184,7 +186,7 @@ class TokenBucketRateLimiter:
 
             if ctx is not None:
                 remaining = ctx.remaining_seconds(clock=self._clock)
-                #fail fast instead of sleeping past the caller's request deadline
+                # fail fast instead of sleeping past the caller's request deadline
                 if remaining is not None and decision.retry_after_seconds >= remaining:
                     raise OperationTimeoutError(
                         "Operation Deadline too short to wait for rate-limit refill",
@@ -192,15 +194,10 @@ class TokenBucketRateLimiter:
                             "key": key,
                             "retry_after_seconds": decision.retry_after_seconds,
                             "remaining_seconds": remaining,
-                        }
+                        },
                     )
-            #re-loop after sleeping because competing waiters may consume the refilled tokens first
-            await self._sleep_wait(decision.retry_after_seconds, ctx = ctx)
+            # re-loop after sleeping because competing waiters may consume the refilled tokens first
+            await self._sleep_wait(decision.retry_after_seconds, ctx=ctx)
 
-__all__ =[
-    "RateLimitDecision",
-    "RateLimitExceededError",
-    "RateLimiter",
-    "TokenBucketRateLimiter"
-]
 
+__all__ = ["RateLimitDecision", "RateLimitExceededError", "RateLimiter", "TokenBucketRateLimiter"]

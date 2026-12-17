@@ -78,11 +78,15 @@ async def test_mail_sender_retry_and_auto_suppression() -> None:
         text_body="Body",
     )
 
-    transport.fail_next(SmtpTransportError("temp", classification=classify_smtp_reply(450, "4.2.1 try later")))
+    transport.fail_next(
+        SmtpTransportError("temp", classification=classify_smtp_reply(450, "4.2.1 try later"))
+    )
     res = await sender.send(msg)
     assert res.sent is True and len(transport.sent_messages) == 1
 
-    transport.fail_next(SmtpTransportError("bounce", classification=classify_smtp_reply(550, "5.1.1 user unknown")))
+    transport.fail_next(
+        SmtpTransportError("bounce", classification=classify_smtp_reply(550, "5.1.1 user unknown"))
+    )
     with pytest.raises(SmtpTransportError) as exc_info:
         await sender.send(msg)
     assert exc_info.value.classification.outcome == SmtpOutcome.SUPPRESS
@@ -92,7 +96,9 @@ async def test_mail_sender_retry_and_auto_suppression() -> None:
     assert res2.sent is False and res2.suppressed_recipients == ("user@example.com",)
 
 
-async def test_smtp_transport_handles_recipients_refused_partial_and_value_error(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_smtp_transport_handles_recipients_refused_partial_and_value_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     class FakeSmtpClient:
         def __init__(self, mode: str) -> None:
             self.is_connected = True
@@ -135,6 +141,7 @@ async def test_smtp_transport_handles_recipients_refused_partial_and_value_error
     # 1. SMTPRecipientsRefused -> SUPPRESS (non-retryable) and auto-suppresses bad@example.com
     async def _checkout_refused():  # type: ignore[no-untyped-def]
         from argus_forge.mail.transport import _PooledClient
+
         return _PooledClient(client=FakeSmtpClient("refused"), created_at=0.0)  # type: ignore[arg-type]
 
     monkeypatch.setattr(transport, "_checkout", _checkout_refused)
@@ -150,6 +157,7 @@ async def test_smtp_transport_handles_recipients_refused_partial_and_value_error
 
     async def _checkout_partial():  # type: ignore[no-untyped-def]
         from argus_forge.mail.transport import _PooledClient
+
         return _PooledClient(client=FakeSmtpClient("partial"), created_at=0.0)  # type: ignore[arg-type]
 
     monkeypatch.setattr(transport, "_checkout", _checkout_partial)
@@ -161,6 +169,7 @@ async def test_smtp_transport_handles_recipients_refused_partial_and_value_error
     # 3. ValueError from aiosmtplib -> mapped cleanly to non-retryable SmtpTransportError
     async def _checkout_valerr():  # type: ignore[no-untyped-def]
         from argus_forge.mail.transport import _PooledClient
+
         return _PooledClient(client=FakeSmtpClient("valerr"), created_at=0.0)  # type: ignore[arg-type]
 
     monkeypatch.setattr(transport, "_checkout", _checkout_valerr)
@@ -243,7 +252,9 @@ async def test_smtp_idle_noop_skip_and_attachment_storage_uri_offload() -> None:
         attachment_resolver=_resolver,
     )
     res = await queue.handle_outbox_event(
-        OutboxEvent(id=1, topic="mail.send", payload=serialized, correlation_id="c1", attempts=0, max_attempts=3)
+        OutboxEvent(
+            id=1, topic="mail.send", payload=serialized, correlation_id="c1", attempts=0, max_attempts=3
+        )
     )
     assert res.sent is True
     assert fake_transport.sent_messages[0].attachments[0].content == b"%PDF-1.4-mock"

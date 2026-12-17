@@ -8,40 +8,31 @@ from .clock import DEFAULT_CLOCK, Clock
 
 Tags = Mapping[str, str]
 
+
 @runtime_checkable
 class Metrics(Protocol):
-    #monotonically increasing totals(reqs, retries, failed emails) used 
-    #to compute rates like errors/sec
-    def increment(
-        self,
-        name: str, 
-        value: float = 1.0,
-        *, 
-        tags: Tags | None = None) -> None: ...
-    def gauge(
-        self,
-        name: str,
-        value: float,
-        *,
-        tags: Tags | None = None) -> None: ...
-    def observe(
-        self,
-        name: str,
-        value: float,
-        *,
-        tags: Tags | None = None) -> None: ...
+    # monotonically increasing totals(reqs, retries, failed emails) used
+    # to compute rates like errors/sec
+    def increment(self, name: str, value: float = 1.0, *, tags: Tags | None = None) -> None: ...
+    def gauge(self, name: str, value: float, *, tags: Tags | None = None) -> None: ...
+    def observe(self, name: str, value: float, *, tags: Tags | None = None) -> None: ...
 
-#zero overhead default so library components can stay instrumented 
-#even when no metrics backend is wired up
+
+# zero overhead default so library components can stay instrumented
+# even when no metrics backend is wired up
 class NoopMetrics:
-    def increment(self, name: str, value: float = 1.0, *, tags: Tags | None = None) -> None: 
+    def increment(self, name: str, value: float = 1.0, *, tags: Tags | None = None) -> None:
         return None
+
     def gauge(self, name: str, value: float, *, tags: Tags | None = None) -> None:
         return None
+
     def observe(self, name: str, value: float, *, tags: Tags | None = None) -> None:
         return None
 
+
 NOOP_METRICS: Metrics = NoopMetrics()
+
 
 @contextmanager
 def measure_duration(
@@ -55,10 +46,11 @@ def measure_duration(
     try:
         yield
     finally:
-        #record in finally because failing calls are usually the slowest
-        #omitting erros from latency histograms would hide outages from p99 dashboards
+        # record in finally because failing calls are usually the slowest
+        # omitting erros from latency histograms would hide outages from p99 dashboards
         elapsed = max(0.0, clock.monotonic() - start)
         metrics.observe(name, elapsed, tags=tags)
+
 
 __all__ = [
     "Metrics",

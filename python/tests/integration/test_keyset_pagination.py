@@ -33,7 +33,9 @@ async def test_keyset_pagination_under_concurrent_inserts(pg_engine: DatabaseEng
     await create_schema(pg_engine.engine, _META)
     try:
         async with session_scope(pg_engine.session_factory) as session:
-            await session.execute(insert(_items).values([{"id": i, "label": f"row-{i}"} for i in range(1, 11)]))
+            await session.execute(
+                insert(_items).values([{"id": i, "label": f"row-{i}"} for i in range(1, 11)])
+            )
 
         seen: list[int] = []
         async with session_scope(pg_engine.session_factory) as session:
@@ -74,7 +76,10 @@ async def test_keyset_pagination_with_timestamps_uuids_and_mixed_order(pg_engine
     try:
         base_ts = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
         rows = [
-            {"id": UUID(f"00000000-0000-0000-0000-{i:012d}"), "created_at": base_ts + timedelta(seconds=i // 2)}
+            {
+                "id": UUID(f"00000000-0000-0000-0000-{i:012d}"),
+                "created_at": base_ts + timedelta(seconds=i // 2),
+            }
             for i in range(1, 7)
         ]
         async with session_scope(pg_engine.session_factory) as session:
@@ -86,9 +91,7 @@ async def test_keyset_pagination_with_timestamps_uuids_and_mixed_order(pg_engine
             async with session_scope(pg_engine.session_factory, read_only=True) as session:
                 stmt = select(_events)
                 res = (
-                    await session.execute(
-                        stmt.order_by(_events.c.created_at.desc(), _events.c.id.asc())
-                    )
+                    await session.execute(stmt.order_by(_events.c.created_at.desc(), _events.c.id.asc()))
                 ).all()
                 assert len(res) == 6
                 page = await paginate_keyset(
@@ -112,7 +115,9 @@ async def test_keyset_pagination_with_timestamps_uuids_and_mixed_order(pg_engine
                     break
                 cursor = page.next_cursor
 
-        expected = sorted(((r["created_at"], r["id"]) for r in rows), key=lambda pair: (-pair[0].timestamp(), pair[1]))
+        expected = sorted(
+            ((r["created_at"], r["id"]) for r in rows), key=lambda pair: (-pair[0].timestamp(), pair[1])
+        )
         assert collected == expected
         _ = uuid4()
     finally:

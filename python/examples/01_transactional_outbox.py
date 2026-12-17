@@ -41,9 +41,13 @@ async def main() -> None:
         with use_context(OperationContext.create(correlation_id="signup-req-001")):
             async with session_scope(db.session_factory) as session:
                 order_id = (
-                    await session.execute(insert(orders_table).values(item="pro-plan").returning(orders_table.c.id))
+                    await session.execute(
+                        insert(orders_table).values(item="pro-plan").returning(orders_table.c.id)
+                    )
                 ).scalar_one()
-                await writer.enqueue(session, topic="order.created", payload={"order_id": order_id, "item": "pro-plan"})
+                await writer.enqueue(
+                    session, topic="order.created", payload={"order_id": order_id, "item": "pro-plan"}
+                )
 
         processed = await relay.process_once()
         print(f"Processed {processed} outbox event(s).")

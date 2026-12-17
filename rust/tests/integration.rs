@@ -635,7 +635,10 @@ async fn integration_outbox_skip_locked_and_checkpoints() {
             break;
         }
     }
-    assert!(saw_unhealthy, "expected OutboxRelay health_check to report Unhealthy on DB errors");
+    assert!(
+        saw_unhealthy,
+        "expected OutboxRelay health_check to report Unhealthy on DB errors"
+    );
     relay_fresh.stop().await.unwrap();
 }
 
@@ -882,7 +885,12 @@ async fn integration_bulk_copy_upsert_streaming_and_keyset_pagination() {
                 let p: Decimal = row.get::<_, String>(0).parse().unwrap();
                 Ok((p, row.get::<_, i32>(1)))
             },
-            |item| vec![CursorValue::Decimal(item.0), CursorValue::Int(i64::from(item.1))],
+            |item| {
+                vec![
+                    CursorValue::Decimal(item.0),
+                    CursorValue::Int(i64::from(item.1)),
+                ]
+            },
         )
         .await
         .unwrap();

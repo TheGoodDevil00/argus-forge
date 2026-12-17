@@ -33,7 +33,9 @@ class ReplicaEndpoint:
         if self.weight < 1:
             raise ConfigurationError("Replica weight must be >= 1", details={"weight": self.weight})
         if not math.isfinite(self.lag_seconds) or self.lag_seconds < 0:
-            raise ConfigurationError("Replica lag_seconds must be >= 0", details={"lag_seconds": self.lag_seconds})
+            raise ConfigurationError(
+                "Replica lag_seconds must be >= 0", details={"lag_seconds": self.lag_seconds}
+            )
         if self.availability_zone is not None:
             self.availability_zone = self.availability_zone.strip() or None
 

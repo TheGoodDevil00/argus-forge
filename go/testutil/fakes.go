@@ -20,7 +20,7 @@ type timerWaiter struct {
 
 type waiterHeap []*timerWaiter
 
-func (h waiterHeap) Len() int           { return len(h) }
+func (h waiterHeap) Len() int { return len(h) }
 func (h waiterHeap) Less(i, j int) bool {
 	if h[i].wakeAt == h[j].wakeAt {
 		return h[i].seq < h[j].seq

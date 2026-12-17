@@ -13,17 +13,20 @@ from argus_forge.core.metrics import NOOP_METRICS, Metrics
 T = TypeVar("T")
 _logger = get_logger(__name__)
 
+
 class CircuitState(StrEnum):
     CLOSED = "CLOSED"
     OPEN = "OPEN"
     HALF_OPEN = "HALF_OPEN"
 
+
 def default_trip_predicate(exc: Exception) -> bool:
-    #only count retryable transient infra failures, client or validation bugs(perm)
-    #must not trip the breaker and cause an outage for unrelated callers
+    # only count retryable transient infra failures, client or validation bugs(perm)
+    # must not trip the breaker and cause an outage for unrelated callers
     if isinstance(exc, ArgusError):
         return exc.retryable and not isinstance(exc, CircuitOpenError)
     return False
+
 
 class CircuitBreaker:
     def __init__(
@@ -46,17 +49,16 @@ class CircuitBreaker:
         if not math.isfinite(recovery_timeout_seconds) or recovery_timeout_seconds <= 0:
             raise ConfigurationError(
                 "recovery_timeout seconds must be a finite number > 0",
-                details={"recovery_timeout_seconds":recovery_timeout_seconds},
+                details={"recovery_timeout_seconds": recovery_timeout_seconds},
             )
         if success_threshold < 1:
             raise ConfigurationError(
-                "success_threshold must be >= 1",
-                details={"success_threshold":success_threshold}
+                "success_threshold must be >= 1", details={"success_threshold": success_threshold}
             )
         if half_open_max_calls < 1:
             raise ConfigurationError(
                 "half_open_max_calls must be >= 1",
-                details={"half_open_max_calls":half_open_max_calls},
+                details={"half_open_max_calls": half_open_max_calls},
             )
 
         self._name = name
@@ -75,9 +77,9 @@ class CircuitBreaker:
         self._half_open_in_flight = 0
 
     def _refresh_state(self) -> CircuitState:
-        #lazily promote open -> half_open on read/call instead of running a bg task per breaker
+        # lazily promote open -> half_open on read/call instead of running a bg task per breaker
         if self._state == CircuitState.OPEN and self._opened_at is not None:
-            elapsed = self._clock.monotonic() - self._opened_at 
+            elapsed = self._clock.monotonic() - self._opened_at
             if elapsed >= self._recovery_timeout_seconds:
                 self._transition(CircuitState.HALF_OPEN)
         return self._state
@@ -93,15 +95,19 @@ class CircuitBreaker:
         self._state = new_state
         # Epoch counter prevents stale in-flight probes from an earlier HALF_OPEN cycle affecting a newer cycle.
         self._generation += 1
-        #reset per state counters on every transitions so that
-        #stale counters dont carry over into a new cycle
+        # reset per state counters on every transitions so that
+        # stale counters dont carry over into a new cycle
         self._failure_count = 0
         self._half_open_successes = 0
         self._half_open_in_flight = 0
         self._opened_at = self._clock.monotonic() if new_state == CircuitState.OPEN else None
         self._metrics.increment(
             "circuit_breaker_transitions_total",
-            tags={"breaker": self._name, "from": str(old_state), "to": str(new_state),}
+            tags={
+                "breaker": self._name,
+                "from": str(old_state),
+                "to": str(new_state),
+            },
         )
         _logger.warning(
             "Circuit breaker state changed",
@@ -113,7 +119,9 @@ class CircuitBreaker:
         if current == CircuitState.OPEN:
             remaining = 0.0
             if self._opened_at is not None:
-                remaining = max(0.0, self._recovery_timeout_seconds - (self._clock.monotonic() - self._opened_at))
+                remaining = max(
+                    0.0, self._recovery_timeout_seconds - (self._clock.monotonic() - self._opened_at)
+                )
             self._metrics.increment("circuit_breaker_rejected_total", tags={"breaker": self._name})
             raise CircuitOpenError(
                 f"Circuit breaker {self._name!r} is open",
@@ -121,20 +129,19 @@ class CircuitBreaker:
                 details={"breaker": self._name},
             )
         if current == CircuitState.HALF_OPEN:
-            #cap concurrent probes so a recovering dep doesnt get hammered by every waiting caller at once
+            # cap concurrent probes so a recovering dep doesnt get hammered by every waiting caller at once
             if self._half_open_in_flight >= self._half_open_max_calls:
-                self._metrics.increment("circuit_breaker_rejected_total",
-                    tags={"breaker": self._name})
+                self._metrics.increment("circuit_breaker_rejected_total", tags={"breaker": self._name})
                 raise CircuitOpenError(
                     f"Circuit breaker {self._name!r} is half open and probe capacity is full",
                     retry_after_seconds=0.0,
                     details={"breaker": self._name},
                 )
-            
+
             self._half_open_in_flight += 1
             return True, self._generation
         return False, self._generation
-    
+
     def _on_success(self, *, is_probe: bool, generation: int) -> None:
         if generation != self._generation:
             return
@@ -156,7 +163,7 @@ class CircuitBreaker:
         if not self._trip_on(exc):
             return
         if self._state == CircuitState.HALF_OPEN:
-            #one failed proves the dep isnt healthy yet, reopen right away to protect it
+            # one failed proves the dep isnt healthy yet, reopen right away to protect it
             self._transition(CircuitState.OPEN)
         elif self._state == CircuitState.CLOSED:
             self._failure_count += 1
@@ -171,8 +178,8 @@ class CircuitBreaker:
             self._on_failure(exc, is_probe=is_probe, generation=generation)
             raise
         except BaseException:
-            #always free the HALF_OPEN probe slot on asyncio.CancelledError 
-            #so cancellation does not wedge breaker
+            # always free the HALF_OPEN probe slot on asyncio.CancelledError
+            # so cancellation does not wedge breaker
             if is_probe and generation == self._generation:
                 self._half_open_in_flight = max(0, self._half_open_in_flight - 1)
             raise
@@ -180,8 +187,5 @@ class CircuitBreaker:
             self._on_success(is_probe=is_probe, generation=generation)
             return result
 
-__all__ = [
-    "CircuitBreaker",
-    "CircuitState",
-    "default_trip_predicate"
-]
+
+__all__ = ["CircuitBreaker", "CircuitState", "default_trip_predicate"]

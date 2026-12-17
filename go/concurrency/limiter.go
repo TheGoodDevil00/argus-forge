@@ -65,9 +65,9 @@ func NewConcurrencyLimiter(
 	}, nil
 }
 
-func (l *ConcurrencyLimiter) Name() string           { return l.name }
-func (l *ConcurrencyLimiter) MaxConcurrency() int    { return l.maxConcurrency }
-func (l *ConcurrencyLimiter) InFlight() int          { return int(l.inFlight.Load()) }
+func (l *ConcurrencyLimiter) Name() string        { return l.name }
+func (l *ConcurrencyLimiter) MaxConcurrency() int { return l.maxConcurrency }
+func (l *ConcurrencyLimiter) InFlight() int       { return int(l.inFlight.Load()) }
 func (l *ConcurrencyLimiter) Available() int {
 	avail := l.maxConcurrency - int(l.inFlight.Load())
 	if avail < 0 {
@@ -234,11 +234,11 @@ func (r *BulkheadRegistry) GetOrCreate(name string, maxConcurrency int, waitTime
 			(existing.waitTimeoutSeconds != nil && waitTimeoutSeconds != nil && *existing.waitTimeoutSeconds == *waitTimeoutSeconds)
 		if existing.maxConcurrency != maxConcurrency || !sameWait {
 			return nil, core.ConfigurationError(fmt.Sprintf("Bulkhead %q already registered with different settings", name), map[string]any{
-				"name":                       name,
-				"requested_max_concurrency":  maxConcurrency,
-				"existing_max_concurrency":   existing.maxConcurrency,
-				"requested_wait_timeout":     waitTimeoutSeconds,
-				"existing_wait_timeout":      existing.waitTimeoutSeconds,
+				"name":                      name,
+				"requested_max_concurrency": maxConcurrency,
+				"existing_max_concurrency":  existing.maxConcurrency,
+				"requested_wait_timeout":    waitTimeoutSeconds,
+				"existing_wait_timeout":     existing.waitTimeoutSeconds,
 			})
 		}
 		return existing, nil

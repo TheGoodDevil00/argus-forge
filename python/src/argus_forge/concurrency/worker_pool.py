@@ -133,7 +133,9 @@ class WorkerPool:
         # Fast path avoids allocating waiter tasks whenever the bounded queue has spare room.
         if not self._queue.full():
             self._queue.put_nowait(item)
-            self._metrics.gauge("worker_pool_queue_depth", float(self._queue.qsize()), tags={"pool": self._name})
+            self._metrics.gauge(
+                "worker_pool_queue_depth", float(self._queue.qsize()), tags={"pool": self._name}
+            )
             return
 
         effective_wait = self._enqueue_timeout_seconds
@@ -162,7 +164,9 @@ class WorkerPool:
                 await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
             if put_task.done() and not put_task.cancelled() and put_task.exception() is None:
                 enqueued = True
-                self._metrics.gauge("worker_pool_queue_depth", float(self._queue.qsize()), tags={"pool": self._name})
+                self._metrics.gauge(
+                    "worker_pool_queue_depth", float(self._queue.qsize()), tags={"pool": self._name}
+                )
                 return
             if cancel_task is not None and cancel_task.done():
                 raise OperationCanceledError(
@@ -248,7 +252,9 @@ class WorkerPool:
                     return
                 assert isinstance(entry, _WorkItem)
                 self._active_workers += 1
-                self._metrics.gauge("worker_pool_active_workers", float(self._active_workers), tags={"pool": self._name})
+                self._metrics.gauge(
+                    "worker_pool_active_workers", float(self._active_workers), tags={"pool": self._name}
+                )
                 try:
                     await self._run_item(entry)
                 except Exception as exc:
@@ -262,7 +268,9 @@ class WorkerPool:
                     # Forced shutdown (drain timeout expired): unblock any submit() caller rather than hanging forever.
                     if entry.future is not None and not entry.future.done():
                         entry.future.set_exception(
-                            OperationCanceledError("Worker canceled during shutdown", details={"pool": self._name})
+                            OperationCanceledError(
+                                "Worker canceled during shutdown", details={"pool": self._name}
+                            )
                         )
                     raise
                 else:
@@ -275,7 +283,9 @@ class WorkerPool:
             finally:
                 # Always mark task_done() (even for _STOP/aborted/errors) so queue.join() never deadlocks.
                 self._queue.task_done()
-                self._metrics.gauge("worker_pool_queue_depth", float(self._queue.qsize()), tags={"pool": self._name})
+                self._metrics.gauge(
+                    "worker_pool_queue_depth", float(self._queue.qsize()), tags={"pool": self._name}
+                )
 
     async def stop(self) -> None:
         # Serialize concurrent stop() calls so one caller cannot clear _workers while another drains.

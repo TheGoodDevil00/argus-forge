@@ -110,9 +110,9 @@ fn deserialize_email(payload: &Value) -> ArgusResult<EmailMessageData> {
             )?);
         } else {
             let bytes = match att.content_b64 {
-                Some(b64) => STANDARD
-                    .decode(b64.as_bytes())
-                    .map_err(|e| ArgusError::configuration(format!("Invalid attachment base64: {e}")))?,
+                Some(b64) => STANDARD.decode(b64.as_bytes()).map_err(|e| {
+                    ArgusError::configuration(format!("Invalid attachment base64: {e}"))
+                })?,
                 None => Vec::new(),
             };
             attachments.push(Attachment::new(

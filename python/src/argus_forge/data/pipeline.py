@@ -3,12 +3,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterable, Awaitable, Callable
-from typing import Any, TypeVar
+from typing import Any
 
 from argus_forge.core.errors import ConfigurationError
-
-InT = TypeVar("InT")
-OutT = TypeVar("OutT")
 
 _END = object()
 _QUEUE_SHUTDOWN_EXC: type[Exception] | None = getattr(asyncio, "QueueShutDown", None)

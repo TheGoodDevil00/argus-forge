@@ -7,49 +7,51 @@ from dataclasses import dataclass
 
 from .errors import ConfigurationError
 
-_TRUE_VALUES = frozenset({"1","true","yes","on"})
-_FALSE_VALUES = frozenset({"0","false","no","off"})
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 _VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
-#repr = False prevents dataclass from auto gen a __repr__ that would expose _value in logs
+
+# repr = False prevents dataclass from auto gen a __repr__ that would expose _value in logs
 @dataclass(frozen=True, slots=True, repr=False)
 class SecretStr:
     _value: str
 
     def get_secret_value(self) -> str:
-        #forces an explicit call to exact driver so secret usage is apparent
+        # forces an explicit call to exact driver so secret usage is apparent
         return self._value
 
     def __repr__(self) -> str:
-        #protects against accidental exposure in execption logs
+        # Protect against accidental secret exposure in exception tracebacks or debug output.
         return "SecretStr('***')"
 
     def __str__(self) -> str:
-        #prevents format strings to wrting creds to logs
+        # Prevent string formatting from writing credentials to logs.
         return "***"
 
     def __bool__(self) -> bool:
         return bool(self._value)
 
-#wrapping env lookups with shared prefix and strictly typed parsers 
+
+# wrapping env lookups with shared prefix and strictly typed parsers
 class EnvReader:
     def __init__(
         self,
-        env: Mapping[str,str] | None = None,
+        env: Mapping[str, str] | None = None,
         *,
         prefix: str = "ARGUS_",
     ) -> None:
-        #default to os.environ if no env is provided
+        # default to os.environ if no env is provided
         self._env: Mapping[str, str] = os.environ if env is None else env
         self._prefix = prefix
 
     def _key(self, name: str) -> str:
-        #normalises uppercase keys to one namespace to prevent collisions
+        # normalises uppercase keys to one namespace to prevent collisions
         return f"{self._prefix}{name.upper()}"
 
     def _raw(self, name: str) -> str | None:
         raw = self._env.get(self._key(name))
-        #treating blank strings as unset 
+        # treating blank strings as unset
         if raw is None or raw.strip() == "":
             return None
         return raw.strip()
@@ -80,12 +82,11 @@ class EnvReader:
                     details={"env_var": self._key(name), "value": raw},
                 ) from exc
 
-        #enforcing bounds like pool_size>=1 even on default so miscongifs fail at boot and not under load
+        # Enforce bounds (e.g., pool_size >= 1) even on defaults so misconfigurations fail at boot.
         if min_value is not None and value < min_value:
             raise ConfigurationError(
                 f"{self._key(name)} must be >= {min_value}",
-                details = {"env_var": self._key(name), "value": value,
-                    "min_value": min_value}
+                details={"env_var": self._key(name), "value": value, "min_value": min_value},
             )
         return value
 
@@ -128,18 +129,19 @@ class EnvReader:
             return True
         if normalised in _FALSE_VALUES:
             return False
-        #reject ambigous values 
+        # Reject ambiguous boolean values explicitly.
         raise ConfigurationError(
             f"Invalid Boolean for {self._key(name)}",
             details={"env_var": self._key(name), "value": raw},
         )
 
     def require_secret(self, name: str) -> SecretStr:
-        #only log the variable name and not secret values
+        # only log the variable name and not secret values
         return SecretStr(self.require_str(name))
 
     def get_secret(self, name: str, default: str = "") -> SecretStr:
         return SecretStr(self.get_str(name, default))
+
 
 @dataclass(frozen=True, slots=True)
 class CoreSettings:
@@ -186,4 +188,3 @@ __all__ = [
     "EnvReader",
     "SecretStr",
 ]
-

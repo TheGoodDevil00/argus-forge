@@ -298,8 +298,7 @@ class SmtpTransport:
                 healthy = True
                 if recipient_errors:
                     failures = [
-                        (addr, int(resp.code), str(resp.message))
-                        for addr, resp in recipient_errors.items()
+                        (addr, int(resp.code), str(resp.message)) for addr, resp in recipient_errors.items()
                     ]
                     classification, suppress_list = self._classify_recipient_failures(failures)
                     raise SmtpTransportError(
@@ -314,10 +313,7 @@ class SmtpTransport:
             except aiosmtplib.SMTPRecipientsRefused as exc:
                 # SMTPRecipientsRefused inherits from SMTPException (not SMTPResponseException) in aiosmtplib 5.x.
                 healthy = entry.client.is_connected
-                failures = [
-                    (str(r.recipient), int(r.code), str(r.message))
-                    for r in exc.recipients
-                ]
+                failures = [(str(r.recipient), int(r.code), str(r.message)) for r in exc.recipients]
                 classification, suppress_list = (
                     self._classify_recipient_failures(failures)
                     if failures

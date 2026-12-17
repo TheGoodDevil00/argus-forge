@@ -842,7 +842,14 @@ async fn run_http_e2e_server(cfg: &CliArgs) {
     let relay_conc = env_usize("ARGUS_RELAY_CONCURRENCY", 10);
     let enable_relay = env_bool("ARGUS_ENABLE_OUTBOX_RELAY", true);
 
-    let engine = new_bench_db(&cfg.dsn, cfg.pgbouncer, cfg.null_pool, pool_size, max_overflow).await;
+    let engine = new_bench_db(
+        &cfg.dsn,
+        cfg.pgbouncer,
+        cfg.null_pool,
+        pool_size,
+        max_overflow,
+    )
+    .await;
     ensure_canonical_schema(&engine)
         .await
         .expect("canonical schema");
@@ -871,8 +878,9 @@ async fn run_http_e2e_server(cfg: &CliArgs) {
         Arc::new(SmtpTransport::new(smtp_cfg, "bench-smtp", None, None).expect("smtp cfg"));
     transport.start_transport().await.expect("smtp start");
 
-    let limiter =
-        Arc::new(ConcurrencyLimiter::new(limiter_cap, "db-write", Some(10.0), None, None).expect("limiter"));
+    let limiter = Arc::new(
+        ConcurrencyLimiter::new(limiter_cap, "db-write", Some(10.0), None, None).expect("limiter"),
+    );
     let rate_limiter = Arc::new(
         TokenBucketRateLimiter::new(rate_per_sec, rate_cap, "ingress", None, None, None)
             .expect("rate_limiter"),

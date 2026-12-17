@@ -128,7 +128,11 @@ class OutboxWriter:
             raise ConfigurationError("max_attempts must be >= 1")
 
         ctx = get_current_context()
-        corr_id = correlation_id if correlation_id is not None else (ctx.correlation_id if ctx is not None else None)
+        corr_id = (
+            correlation_id
+            if correlation_id is not None
+            else (ctx.correlation_id if ctx is not None else None)
+        )
         now = self._clock.utc_now()
         avail = now if available_at is None else available_at
 
@@ -187,9 +191,7 @@ class OutboxRelay:
             poll_interval_seconds if max_poll_interval_seconds is None else max_poll_interval_seconds
         )
         if not math.isfinite(effective_max_poll) or effective_max_poll < poll_interval_seconds:
-            raise ConfigurationError(
-                "max_poll_interval_seconds must be finite and >= poll_interval_seconds"
-            )
+            raise ConfigurationError("max_poll_interval_seconds must be finite and >= poll_interval_seconds")
         if not math.isfinite(lease_seconds) or lease_seconds <= 0:
             raise ConfigurationError("lease_seconds must be > 0")
         if handler_concurrency < 1:
@@ -202,7 +204,9 @@ class OutboxRelay:
         self._max_poll_interval = effective_max_poll
         self._lease_seconds = lease_seconds
         self._handler_concurrency = handler_concurrency
-        self._backoff = ExponentialBackoff(base_seconds=1.0, max_seconds=300.0) if backoff is None else backoff
+        self._backoff = (
+            ExponentialBackoff(base_seconds=1.0, max_seconds=300.0) if backoff is None else backoff
+        )
         self._clock = clock
         self._metrics = metrics
         self._handlers: dict[str, OutboxHandler] = {}
@@ -237,16 +241,13 @@ class OutboxRelay:
             dialect = session.bind.dialect.name if session.bind is not None else ""
             if dialect == "postgresql":
                 # Single-statement CTE collapses SELECT FOR UPDATE SKIP LOCKED + N updates into 1 round-trip.
-                picked = (
-                    for_update(
-                        select(outbox_events_table.c.id)
-                        .where(eligible)
-                        .order_by(outbox_events_table.c.available_at.asc(), outbox_events_table.c.id.asc())
-                        .limit(self._batch_size),
-                        skip_locked=True,
-                    )
-                    .cte("picked")
-                )
+                picked = for_update(
+                    select(outbox_events_table.c.id)
+                    .where(eligible)
+                    .order_by(outbox_events_table.c.available_at.asc(), outbox_events_table.c.id.asc())
+                    .limit(self._batch_size),
+                    skip_locked=True,
+                ).cte("picked")
                 claim_stmt = (
                     update(outbox_events_table)
                     .where(outbox_events_table.c.id == picked.c.id)
@@ -309,7 +310,9 @@ class OutboxRelay:
                 )
             return claimed
 
-    async def _dispatch_one(self, event: OutboxEvent, sem: asyncio.Semaphore) -> tuple[OutboxEvent, str | None]:
+    async def _dispatch_one(
+        self, event: OutboxEvent, sem: asyncio.Semaphore
+    ) -> tuple[OutboxEvent, str | None]:
         async with sem:
             handler = self._handlers.get(event.topic)
             error_msg: str | None = None
@@ -362,25 +365,29 @@ class OutboxRelay:
             elif len(sent) > 1:
                 sent_pairs = [(ev.id, ev.claim_version) for ev in sent]
                 updated_rows = (
-                    await session.execute(
-                        update(outbox_events_table)
-                        .where(
-                            and_(
-                                outbox_events_table.c.status == str(OutboxStatus.PROCESSING),
-                                tuple_(outbox_events_table.c.id, outbox_events_table.c.claim_version).in_(
-                                    sent_pairs
-                                ),
+                    (
+                        await session.execute(
+                            update(outbox_events_table)
+                            .where(
+                                and_(
+                                    outbox_events_table.c.status == str(OutboxStatus.PROCESSING),
+                                    tuple_(outbox_events_table.c.id, outbox_events_table.c.claim_version).in_(
+                                        sent_pairs
+                                    ),
+                                )
                             )
+                            .values(
+                                status=str(OutboxStatus.SENT),
+                                lease_until=None,
+                                sent_at=now,
+                                last_error=None,
+                            )
+                            .returning(outbox_events_table.c.topic)
                         )
-                        .values(
-                            status=str(OutboxStatus.SENT),
-                            lease_until=None,
-                            sent_at=now,
-                            last_error=None,
-                        )
-                        .returning(outbox_events_table.c.topic)
                     )
-                ).mappings().all()
+                    .mappings()
+                    .all()
+                )
                 for row in updated_rows:
                     self._metrics.increment("outbox_sent_total", tags={"topic": str(row["topic"])})
 

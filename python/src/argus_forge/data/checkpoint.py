@@ -80,10 +80,14 @@ class PostgresCheckpointStore:
             raise ConfigurationError("job_name must be non-empty")
         async with session_scope(self._session_factory, read_only=True) as session:
             row = (
-                await session.execute(
-                    select(checkpoints_table).where(checkpoints_table.c.job_name == job_name)
+                (
+                    await session.execute(
+                        select(checkpoints_table).where(checkpoints_table.c.job_name == job_name)
+                    )
                 )
-            ).mappings().one_or_none()
+                .mappings()
+                .one_or_none()
+            )
             if row is None:
                 return None
             return Checkpoint(
@@ -113,9 +117,7 @@ class PostgresCheckpointStore:
         if not job_name:
             raise ConfigurationError("job_name must be non-empty")
         async with session_scope(self._session_factory) as session:
-            await session.execute(
-                delete(checkpoints_table).where(checkpoints_table.c.job_name == job_name)
-            )
+            await session.execute(delete(checkpoints_table).where(checkpoints_table.c.job_name == job_name))
 
 
 __all__ = [

@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import inspect
-import json
 import math
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
@@ -15,6 +13,7 @@ from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from argus_forge.core.clock import DEFAULT_CLOCK, Clock
 from argus_forge.core.errors import ConfigurationError, ConflictError, IdempotencyConflictError
+from argus_forge.core.idempotency import compute_request_hash
 from argus_forge.core.metrics import NOOP_METRICS, Metrics
 
 T = TypeVar("T")
@@ -86,21 +85,6 @@ class IdempotencyStore(Protocol):
     async def release(self, key: str, *, request_hash: str) -> None: ...
 
 
-def compute_request_hash(payload: Any) -> str:
-    # Sort keys recursively with strict JSON primitives and unescaped UTF-8 so hashes match Go/Rust byte-for-byte.
-    try:
-        canonical = json.dumps(
-            payload,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        ).encode("utf-8")
-    except (TypeError, ValueError) as exc:
-        raise ConfigurationError("Idempotency request_payload must be canonical JSON serializable") from exc
-    return hashlib.sha256(canonical).hexdigest()
-
-
 class InMemoryIdempotencyStore:
     def __init__(
         self,
@@ -131,7 +115,9 @@ class InMemoryIdempotencyStore:
         if not key:
             raise ConfigurationError("Idempotency key must be non-empty")
         if not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
-            raise ConfigurationError("ttl_seconds must be a finite number > 0", details={"ttl_seconds": ttl_seconds})
+            raise ConfigurationError(
+                "ttl_seconds must be a finite number > 0", details={"ttl_seconds": ttl_seconds}
+            )
         now = self._clock.utc_now()
         existing = self._evict_if_expired(key, now)
         if existing is not None:
@@ -209,7 +195,9 @@ class IdempotencyExecutor:
         metrics: Metrics = NOOP_METRICS,
     ) -> None:
         if not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
-            raise ConfigurationError("ttl_seconds must be a finite number > 0", details={"ttl_seconds": ttl_seconds})
+            raise ConfigurationError(
+                "ttl_seconds must be a finite number > 0", details={"ttl_seconds": ttl_seconds}
+            )
         self._store = store
         self._ttl_seconds = ttl_seconds
         self._metrics = metrics

@@ -559,16 +559,12 @@ impl OutboxRelay {
     }
 
     /// Deletes up to `batch_size` `SENT` outbox rows older than `older_than_seconds`.
-    pub async fn cleanup_sent(
-        &self,
-        older_than_seconds: f64,
-        batch_size: i64,
-    ) -> ArgusResult<u64> {
+    pub async fn cleanup_sent(&self, older_than_seconds: f64, batch_size: i64) -> ArgusResult<u64> {
         if !older_than_seconds.is_finite() || older_than_seconds < 0.0 {
-            return Err(
-                ArgusError::configuration("older_than_seconds must be a finite number >= 0")
-                    .with_detail("older_than_seconds", json!(older_than_seconds)),
-            );
+            return Err(ArgusError::configuration(
+                "older_than_seconds must be a finite number >= 0",
+            )
+            .with_detail("older_than_seconds", json!(older_than_seconds)));
         }
         if batch_size < 1 {
             return Err(ArgusError::configuration("batch_size must be >= 1")
@@ -599,10 +595,7 @@ impl OutboxRelay {
         }
     }
 
-    async fn run_poll_loop(
-        worker: Arc<Self>,
-        token: CancellationToken,
-    ) {
+    async fn run_poll_loop(worker: Arc<Self>, token: CancellationToken) {
         let mut current_interval = worker.poll_interval_seconds;
         while !token.is_cancelled() {
             let count = match worker.process_once().await {
@@ -732,7 +725,10 @@ impl Lifecycle for OutboxRelay {
         let mut details = BTreeMap::new();
         details.insert("running".to_owned(), json!(running));
         details.insert("topics".to_owned(), json!(topics));
-        details.insert("consecutive_failures".to_owned(), json!(consecutive_failures));
+        details.insert(
+            "consecutive_failures".to_owned(),
+            json!(consecutive_failures),
+        );
         if let Some(ref err) = last_error {
             details.insert("last_error".to_owned(), json!(err));
         }

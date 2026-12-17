@@ -9,9 +9,9 @@
   - Surface the first error promptly rather than waiting on blocked upstream `JoinHandle`s sequentially.
 
 ## Batching & Streaming
-- `batch_async(source, batch_size >= 1)`: yields fixed-size chunks (plus trailing partial chunk).
+- `batch_async(source, max_size >= 1)` (named `batch_size` in Go/Rust): yields fixed-size chunks (plus trailing partial chunk).
 - `windowed_batch_async(source, max_size >= 1, max_wait_seconds > 0)`: flushes whichever triggers first—`max_size` items or `max_wait_seconds` idle/window timeout via injectable `Clock`.
-- `stream_batches`: reads large Postgres result sets using server-side named cursors (`DECLARE ... CURSOR FOR ...`, `FETCH <batch_size>`) inside a read-only transaction to bound memory.
+- `stream_batches`: reads large Postgres result sets using server-side cursors (`DECLARE ... CURSOR FOR ...` / `FETCH <batch_size>`, or SQLAlchemy `yield_per` server-side streaming) to bound memory.
 
 ## Checkpoints (`CheckpointStore`)
 Canonical DDL: [`spec/schema/003_data_checkpoints.sql`](../schema/003_data_checkpoints.sql).

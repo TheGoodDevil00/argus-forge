@@ -11,10 +11,9 @@ from .clock import DEFAULT_CLOCK, Clock
 from .context import get_current_context
 from .errors import ArgusError
 
-_RESERVED_RECORD_ATTRS: frozenset[str] = (
-    frozenset(logging.LogRecord("", 0, "", 0, "", (), None).__dict__.keys())
-    | {"message", "asctime", "correlation_id"}
-)
+_RESERVED_RECORD_ATTRS: frozenset[str] = frozenset(
+    logging.LogRecord("", 0, "", 0, "", (), None).__dict__.keys()
+) | {"message", "asctime", "correlation_id"}
 
 
 class CorrelationFilter(logging.Filter):
@@ -92,7 +91,7 @@ def configure_logging(
 ) -> logging.Logger:
     logger = logging.getLogger(logger_name)
     logger.setLevel(level.upper())
-    #clear existing handlers/filters so repeated config calls never dupe every log line
+    # clear existing handlers/filters so repeated config calls never dupe every log line
     logger.handlers.clear()
     logger.filters.clear()
     handler = logging.StreamHandler(sys.stdout if stream is None else stream)
@@ -105,7 +104,7 @@ def configure_logging(
     )
     logger.addFilter(CorrelationFilter())
     logger.addHandler(handler)
-    #prevent double logging into root logger when application also configures root handlers.
+    # prevent double logging into root logger when application also configures root handlers.
     logger.propagate = False
     return logger
 

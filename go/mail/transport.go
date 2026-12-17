@@ -32,6 +32,7 @@ type SmtpSettings struct {
 	TimeoutSeconds          float64
 	MaxConnections          int
 	MaxConnectionAgeSeconds float64
+	LocalName               string
 	CAFile                  *string
 	ClientCert              *string
 	ClientKey               *string
@@ -319,7 +320,11 @@ func (t *SmtpTransport) connect(ctx context.Context, timeoutSeconds float64) (*p
 		_ = conn.Close()
 		return nil, err
 	}
-	if err := client.Hello("localhost"); err != nil {
+	localName := t.settings.LocalName
+	if localName == "" {
+		localName = "localhost"
+	}
+	if err := client.Hello(localName); err != nil {
 		_ = client.Close()
 		return nil, err
 	}
