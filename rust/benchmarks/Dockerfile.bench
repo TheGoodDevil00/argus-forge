@@ -1,0 +1,14 @@
+# Build from repository root:
+#   docker build -f rust/benchmarks/Dockerfile.bench -t argus-rust-bench .
+FROM rust:bookworm AS builder
+WORKDIR /repo/rust
+COPY spec/schema /repo/spec/schema
+COPY rust/Cargo.toml ./
+COPY rust/src ./src
+COPY rust/examples ./examples
+RUN cargo build --release --bin argus-bench
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /repo/rust/target/release/argus-bench /usr/local/bin/argus-bench
+ENTRYPOINT ["/usr/local/bin/argus-bench"]

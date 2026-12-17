@@ -4,7 +4,7 @@
 **/.pytest_cache
 **/.mypy_cache
 **/.ruff_cache
-rust-implementation/target
+rust/target
 node_modules
 web/dist
 web/.cloudflare

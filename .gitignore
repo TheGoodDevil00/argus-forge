@@ -41,4 +41,5 @@ Thumbs.db
 temp/
 uv.lock
 go-lightning/
+.freebuff/
 
