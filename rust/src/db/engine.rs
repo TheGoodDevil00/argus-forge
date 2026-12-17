@@ -152,7 +152,9 @@ impl RustlsPgConnector {
     fn from_settings(ssl_root_cert: Option<&str>) -> ArgusResult<Self> {
         // lettre 0.11's tokio1-rustls-tls already pulls ring; keep a single provider without aws-lc-sys CMake/NASM deps.
         #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let ring_provider = rustls::crypto::ring::default_provider();
+        let provider = Arc::new(ring_provider.clone());
+        let _ = ring_provider.install_default();
         let mut root_store = RootCertStore::empty();
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         if let Some(ca_path) = ssl_root_cert {
@@ -181,7 +183,13 @@ impl RustlsPgConnector {
                 })?;
             }
         }
-        let config = ClientConfig::builder()
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| {
+                ArgusError::configuration(format!(
+                    "Failed to configure Postgres TLS protocol versions: {e}"
+                ))
+            })?
             .with_root_certificates(root_store)
             .with_no_client_auth();
         Ok(Self {

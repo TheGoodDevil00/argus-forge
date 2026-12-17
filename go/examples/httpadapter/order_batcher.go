@@ -45,13 +45,15 @@ type OrderBatcher struct {
 	engine *db.DatabaseEngine
 	cfg    OrderBatcherConfig
 
-	queue    chan batchedOrderReq
-	inFlight atomic.Int64
+	queue        chan batchedOrderReq
+	stopAcceptCh chan struct{}
+	inFlight     atomic.Int64
 
-	mu      sync.Mutex
-	started bool
-	closed  bool
-	wg      sync.WaitGroup
+	mu        sync.RWMutex
+	started   bool
+	closed    bool
+	enqueueWG sync.WaitGroup
+	wg        sync.WaitGroup
 }
 
 // NewOrderBatcher creates a lifecycle-managed OrderBatcher.
@@ -84,9 +86,10 @@ func NewOrderBatcher(engine *db.DatabaseEngine, cfg OrderBatcherConfig) (*OrderB
 		cfg.BurstThreshold = 4
 	}
 	return &OrderBatcher{
-		engine: engine,
-		cfg:    cfg,
-		queue:  make(chan batchedOrderReq, cfg.QueueCapacity),
+		engine:       engine,
+		cfg:          cfg,
+		queue:        make(chan batchedOrderReq, cfg.QueueCapacity),
+		stopAcceptCh: make(chan struct{}),
 	}, nil
 }
 
@@ -96,17 +99,19 @@ func (b *OrderBatcher) Name() string { return "order_batcher" }
 func (b *OrderBatcher) Start(_ context.Context) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.started {
+	if b.started && !b.closed {
 		return nil
 	}
 	if b.closed {
 		b.queue = make(chan batchedOrderReq, b.cfg.QueueCapacity)
+		b.stopAcceptCh = make(chan struct{})
 		b.closed = false
 	}
 	b.started = true
+	q := b.queue
 	b.wg.Add(b.cfg.Workers)
 	for range b.cfg.Workers {
-		go b.runWorker()
+		go b.runWorker(q)
 	}
 	return nil
 }
@@ -119,8 +124,13 @@ func (b *OrderBatcher) Stop(ctx context.Context) error {
 		return nil
 	}
 	b.closed = true
-	close(b.queue)
+	close(b.stopAcceptCh)
+	q := b.queue
 	b.mu.Unlock()
+
+	// Wait for any slow-path tryEnqueue goroutines before closing q so sends never race close(q).
+	b.enqueueWG.Wait()
+	close(q)
 
 	done := make(chan struct{})
 	go func() {
@@ -141,10 +151,11 @@ func (b *OrderBatcher) Stop(ctx context.Context) error {
 }
 
 func (b *OrderBatcher) HealthCheck(_ context.Context) core.HealthReport {
-	b.mu.Lock()
+	b.mu.RLock()
 	started := b.started
 	closed := b.closed
-	b.mu.Unlock()
+	queued := len(b.queue)
+	b.mu.RUnlock()
 	status := core.HealthUnhealthy
 	if started && !closed {
 		status = core.HealthHealthy
@@ -152,7 +163,7 @@ func (b *OrderBatcher) HealthCheck(_ context.Context) core.HealthReport {
 	return core.NewHealthReport(b.Name(), status, map[string]any{
 		"running":   started && !closed,
 		"in_flight": b.inFlight.Load(),
-		"queued":    len(b.queue),
+		"queued":    queued,
 	})
 }
 
@@ -171,9 +182,9 @@ func (b *OrderBatcher) Submit(
 		return "", core.OperationCanceledError("Operation canceled before batch submit", nil, err)
 	}
 
-	b.mu.Lock()
+	b.mu.RLock()
 	running := b.started && !b.closed
-	b.mu.Unlock()
+	b.mu.RUnlock()
 	if !running {
 		return CreateOrderSingleRT(
 			ctx, b.engine, b.cfg.TableName, idemKey, reqHash, sku,
@@ -211,22 +222,33 @@ func (b *OrderBatcher) Submit(
 	}
 }
 
-func (b *OrderBatcher) tryEnqueue(ctx context.Context, req batchedOrderReq) (retErr error) {
-	defer func() {
-		if r := recover(); r != nil {
-			retErr = core.BackpressureError("OrderBatcher is shutting down", nil)
-		}
-	}()
+func (b *OrderBatcher) tryEnqueue(ctx context.Context, req batchedOrderReq) error {
+	b.mu.RLock()
+	if !b.started || b.closed {
+		b.mu.RUnlock()
+		return core.BackpressureError("OrderBatcher is shutting down", nil)
+	}
+	q := b.queue
+	stopAcceptCh := b.stopAcceptCh
+
+	// Fast path under RLock: Stop() cannot close q while RLock is held.
 	select {
-	case b.queue <- req:
+	case q <- req:
+		b.mu.RUnlock()
 		return nil
 	default:
 	}
 
+	b.enqueueWG.Add(1)
+	b.mu.RUnlock()
+	defer b.enqueueWG.Done()
+
 	waitTimer := time.NewTimer(25 * time.Millisecond)
 	defer waitTimer.Stop()
 	select {
-	case b.queue <- req:
+	case <-stopAcceptCh:
+		return core.BackpressureError("OrderBatcher is shutting down", nil)
+	case q <- req:
 		return nil
 	case <-ctx.Done():
 		if ctx.Err() == context.DeadlineExceeded {
@@ -240,12 +262,12 @@ func (b *OrderBatcher) tryEnqueue(ctx context.Context, req batchedOrderReq) (ret
 	}
 }
 
-func (b *OrderBatcher) runWorker() {
+func (b *OrderBatcher) runWorker(q chan batchedOrderReq) {
 	defer b.wg.Done()
 	batch := make([]batchedOrderReq, 0, b.cfg.MaxBatchSize)
 
 	for {
-		first, ok := <-b.queue
+		first, ok := <-q
 		if !ok {
 			return
 		}
@@ -255,7 +277,7 @@ func (b *OrderBatcher) runWorker() {
 	drain:
 		for len(batch) < b.cfg.MaxBatchSize {
 			select {
-			case next, ok2 := <-b.queue:
+			case next, ok2 := <-q:
 				if !ok2 {
 					break drain
 				}
@@ -271,7 +293,7 @@ func (b *OrderBatcher) runWorker() {
 		collect:
 			for len(batch) < b.cfg.MaxBatchSize {
 				select {
-				case next, ok2 := <-b.queue:
+				case next, ok2 := <-q:
 					if !ok2 {
 						break collect
 					}
