@@ -18,7 +18,7 @@ import random
 import threading
 import time
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -89,8 +89,8 @@ class KeepAliveClient:
                 hdr_pairs = resp.getheaders()
                 hdr_map = {k.lower(): v for k, v in hdr_pairs}
                 hdr_bytes = (
-                    len(f"HTTP/1.1 {resp.status} {resp.reason}\r\n".encode("utf-8"))
-                    + sum(len(f"{k}: {v}\r\n".encode("utf-8")) for k, v in hdr_pairs)
+                    len(f"HTTP/1.1 {resp.status} {resp.reason}\r\n".encode())
+                    + sum(len(f"{k}: {v}\r\n".encode()) for k, v in hdr_pairs)
                     + 2
                 )
 
@@ -243,7 +243,7 @@ def run_correctness(args: argparse.Namespace) -> dict[str, Any]:
         )
 
     summary = {
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "generated_at_utc": datetime.now(UTC).isoformat(),
         "run_id": run_id,
         "edge_url": args.edge_url,
         "origin_url": args.origin_url,
@@ -360,7 +360,7 @@ def run_soak(args: argparse.Namespace) -> dict[str, Any]:
 
     meta = {
         "run_id": run_id,
-        "started_at_utc": datetime.now(timezone.utc).isoformat(),
+        "started_at_utc": datetime.now(UTC).isoformat(),
         "edge_url": args.edge_url,
         "origin_url": args.origin_url,
         "target_duration_s": duration_s,
@@ -510,7 +510,7 @@ def run_soak(args: argparse.Namespace) -> dict[str, Any]:
         sampler.join(timeout=5.0)
 
     final_origin = json.loads(origin_ctl.request("GET", "/catalog/stats")["decoded_body"])
-    final_origin["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
+    final_origin["finished_at_utc"] = datetime.now(UTC).isoformat()
     origin_stats_path.write_text(json.dumps(final_origin, indent=2) + "\n", encoding="utf-8")
 
     return summarize_dir(out_dir)
@@ -546,7 +546,7 @@ def summarize_dir(out_dir: Path) -> dict[str, Any]:
     max_t = 0.0
 
     # Stream raw NDJSON line by line so multi-hundred-MB logs stay in constant memory (apart from latency samples bounded if huge).
-    with open(raw_log_path, "r", encoding="utf-8") as fp:
+    with open(raw_log_path, encoding="utf-8") as fp:
         for line in fp:
             if not line.strip():
                 continue
@@ -609,7 +609,7 @@ def summarize_dir(out_dir: Path) -> dict[str, Any]:
     raw_log_mb = round(raw_log_path.stat().st_size / (1024 * 1024), 2) if raw_log_path.exists() else 0.0
 
     summary = {
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "generated_at_utc": datetime.now(UTC).isoformat(),
         "metadata": meta,
         "raw_log_size_mb": raw_log_mb,
         "elapsed_seconds": round(max_t, 2),
@@ -668,7 +668,7 @@ def summarize_dir(out_dir: Path) -> dict[str, Any]:
 def _render_soak_md(s: dict[str, Any]) -> str:
     t = s["traffic"]
     c = s["cache"]
-    l = s["latency_ms"]
+    lat = s["latency_ms"]
     e = s["egress"]
     lines = [
         "# Cloudflare Edge Hit-Ratio & Origin-vs-Edge Egress Summary",
@@ -684,8 +684,8 @@ def _render_soak_md(s: dict[str, Any]) -> str:
         f"- **Status Counts:** `{json.dumps(c['cf_status_counts'])}`",
         "",
         "## Latency (`ms`)",
-        f"- **Edge `HIT`:** p50=`{l['hit_p50']}` ms | p95=`{l['hit_p95']}` ms | p99=`{l['hit_p99']}` ms",
-        f"- **Edge `MISS/EXPIRED`:** p50=`{l['miss_p50']}` ms | p95=`{l['miss_p95']}` ms | p99=`{l['miss_p99']}` ms",
+        f"- **Edge `HIT`:** p50=`{lat['hit_p50']}` ms | p95=`{lat['hit_p95']}` ms | p99=`{lat['hit_p99']}` ms",
+        f"- **Edge `MISS/EXPIRED`:** p50=`{lat['miss_p50']}` ms | p95=`{lat['miss_p95']}` ms | p99=`{lat['miss_p99']}` ms",
         "",
         "## Linear Bytes Egress (Origin vs Edge)",
         "| Metric | Value |",
@@ -718,14 +718,14 @@ def main() -> None:
     p_corr = sub.add_parser("correctness", help="Verify cache purge & plain TTL expiry correctness across 20+ loops.")
     p_corr.add_argument("--edge-url", required=True)
     p_corr.add_argument("--origin-url", required=True)
-    p_corr.add_argument("--purge-token", default=os.environ.get("ARGUS_PURGE_TOKEN", "REDACTED_PURGE_TOKEN"))
+    p_corr.add_argument("--purge-token", default=os.environ.get("ARGUS_PURGE_TOKEN", ""))
     p_corr.add_argument("--iterations", type=int, default=24)
     p_corr.add_argument("--output-dir", default="/opt/argus/cache_bench")
 
     p_soak = sub.add_parser("soak", help="Run skewed Zipfian GET mix soak (default 90 min = 5400s).")
     p_soak.add_argument("--edge-url", required=True)
     p_soak.add_argument("--origin-url", required=True)
-    p_soak.add_argument("--purge-token", default=os.environ.get("ARGUS_PURGE_TOKEN", "REDACTED_PURGE_TOKEN"))
+    p_soak.add_argument("--purge-token", default=os.environ.get("ARGUS_PURGE_TOKEN", ""))
     p_soak.add_argument("--duration", type=int, default=5400)
     p_soak.add_argument("--rps", type=float, default=50.0)
     p_soak.add_argument("--concurrency", type=int, default=16)

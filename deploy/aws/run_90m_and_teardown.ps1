@@ -1,7 +1,7 @@
 param(
     [string]$StackName = "argus-edge-backend",
     [string]$Region = "ap-south-1",
-    [string]$Profile = "default",
+    [string]$Profile = $(if ($env:AWS_PROFILE) { $env:AWS_PROFILE } else { "default" }),
     [int]$DurationSeconds = 5400,
     # 15 req/s * 5400s = 81,000 reqs -> safely under Cloudflare Workers Free 100k/day limit (cache hits count toward CF reqs).
     [double]$Rate = 15.0,

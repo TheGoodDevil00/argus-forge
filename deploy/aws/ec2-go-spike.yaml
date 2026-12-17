@@ -28,7 +28,7 @@ Parameters:
     Description: Free-Tier-eligible instance type for Go HTTP backend
   LoadGenInstanceType:
     Type: String
-    Default: m7i-flex.large
+    Default: c7i-flex.large
     AllowedValues:
       - c7i-flex.large
       - m7i-flex.large
@@ -53,6 +53,13 @@ Parameters:
     MinValue: 16
     MaxValue: 200
     Description: Root gp3 volume size in GiB for the k6 load generator node
+  MonitorCidr:
+    Type: String
+    Default: ""
+    Description: Optional CIDR (e.g. controller PrivateIp/32) allowed to scrape node_exporter, Go, Postgres, and PgBouncer metrics
+
+Conditions:
+  HasMonitorCidr: !Not [!Equals [!Ref MonitorCidr, ""]]
 
 Resources:
   ArtifactBucket:
@@ -168,6 +175,72 @@ Resources:
           ToPort: 1025
           SourceSecurityGroupId: !Ref BackendSecurityGroup
           Description: Allow Mailpit SMTP traffic from Go backend
+
+  LoadGenMonitorIngress9100:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasMonitorCidr
+    Properties:
+      GroupId: !Ref LoadGenSecurityGroup
+      IpProtocol: tcp
+      FromPort: 9100
+      ToPort: 9100
+      CidrIp: !Ref MonitorCidr
+      Description: Allow controller node_exporter scrape on LoadGen
+
+  BackendMonitorIngress9100:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasMonitorCidr
+    Properties:
+      GroupId: !Ref BackendSecurityGroup
+      IpProtocol: tcp
+      FromPort: 9100
+      ToPort: 9100
+      CidrIp: !Ref MonitorCidr
+      Description: Allow controller node_exporter scrape on Backend
+
+  BackendMonitorIngress9001:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasMonitorCidr
+    Properties:
+      GroupId: !Ref BackendSecurityGroup
+      IpProtocol: tcp
+      FromPort: 9001
+      ToPort: 9001
+      CidrIp: !Ref MonitorCidr
+      Description: Allow controller Go /metrics scrape on Backend
+
+  DbMonitorIngress9100:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasMonitorCidr
+    Properties:
+      GroupId: !Ref DbSecurityGroup
+      IpProtocol: tcp
+      FromPort: 9100
+      ToPort: 9100
+      CidrIp: !Ref MonitorCidr
+      Description: Allow controller node_exporter scrape on DB
+
+  DbMonitorIngress9187:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasMonitorCidr
+    Properties:
+      GroupId: !Ref DbSecurityGroup
+      IpProtocol: tcp
+      FromPort: 9187
+      ToPort: 9187
+      CidrIp: !Ref MonitorCidr
+      Description: Allow controller postgres_exporter scrape on DB
+
+  DbMonitorIngress9127:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasMonitorCidr
+    Properties:
+      GroupId: !Ref DbSecurityGroup
+      IpProtocol: tcp
+      FromPort: 9127
+      ToPort: 9127
+      CidrIp: !Ref MonitorCidr
+      Description: Allow controller pgbouncer_exporter scrape on DB
 
   DbLaunchTemplate:
     Type: AWS::EC2::LaunchTemplate

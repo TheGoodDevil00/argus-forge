@@ -1,0 +1,28 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+
+scrape_configs:
+  - job_name: node
+    file_sd_configs:
+      - files:
+          - /etc/vm-targets/targets_node.json
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: '(up|node_cpu_seconds_total|node_memory_MemTotal_bytes|node_memory_MemAvailable_bytes|node_disk_.*|node_network_(receive|transmit)_bytes_total|node_load1)'
+        action: keep
+
+  - job_name: argus-backend
+    file_sd_configs:
+      - files:
+          - /etc/vm-targets/targets_backend.json
+
+  - job_name: postgres
+    file_sd_configs:
+      - files:
+          - /etc/vm-targets/targets_db.json
+
+  - job_name: pgbouncer
+    file_sd_configs:
+      - files:
+          - /etc/vm-targets/targets_pgbouncer.json

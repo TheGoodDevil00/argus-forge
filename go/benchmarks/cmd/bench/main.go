@@ -883,7 +883,7 @@ func runHTTPE2EServer(host string, port int, dsn string, pgbouncer bool, smtpHos
 
 	registerTenancyRoutes(mux, tenancyDeps{
 		cfg: tcfg, engine: engine, gov: gov, stats: tstats, limiter: limiter, batcher: batcher,
-		relay: relay, transport: transport, idemPruned: &idemPruned, outboxPruned: &outboxPruned,
+		relay: relay, transport: transport, smtpHost: smtpHost, idemPruned: &idemPruned, outboxPruned: &outboxPruned,
 		writeJSON: writeJSON, writeErr: writeArgusError,
 	})
 	var handler http.Handler = mux

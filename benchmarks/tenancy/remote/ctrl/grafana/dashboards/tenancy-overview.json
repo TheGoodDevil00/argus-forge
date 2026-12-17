@@ -1,0 +1,183 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "liveNow": true,
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 1 }, "overrides": [] },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "id": 1,
+      "targets": [{ "expr": "sum(rate(k6_http_reqs_total{run_id=~\"$run_id\"}[$__rate_interval]))", "legendFormat": "RPS", "refId": "A" }],
+      "title": "Throughput (RPS)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "fieldConfig": { "defaults": { "unit": "ms", "decimals": 2 }, "overrides": [] },
+      "gridPos": { "h": 4, "w": 5, "x": 4, "y": 0 },
+      "id": 2,
+      "targets": [{ "expr": "histogram_quantile(0.99, sum(rate(k6_http_req_duration_milliseconds_bucket{run_id=~\"$run_id\",method=\"POST\",cls!~\"replay|conflict|admin\"}[$__rate_interval])) by (vmrange))", "legendFormat": "Write p99", "refId": "A" }],
+      "title": "Write p99 (ms)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "fieldConfig": { "defaults": { "unit": "ms", "decimals": 2 }, "overrides": [] },
+      "gridPos": { "h": 4, "w": 5, "x": 9, "y": 0 },
+      "id": 3,
+      "targets": [{ "expr": "histogram_quantile(0.99, sum(rate(k6_http_req_duration_milliseconds_bucket{run_id=~\"$run_id\",method=\"GET\",cls=\"read\"}[$__rate_interval])) by (vmrange))", "legendFormat": "Read p99", "refId": "A" }],
+      "title": "Read p99 (ms)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] },
+      "gridPos": { "h": 4, "w": 5, "x": 14, "y": 0 },
+      "id": 4,
+      "targets": [{ "expr": "sum(increase(k6_dropped_iterations_total{run_id=~\"$run_id\"}[$__range])) or vector(0)", "legendFormat": "Dropped", "refId": "A" }],
+      "title": "Dropped Iterations",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 1 }] } }, "overrides": [] },
+      "gridPos": { "h": 4, "w": 5, "x": 19, "y": 0 },
+      "id": 5,
+      "targets": [{ "expr": "sum(increase(k6_isolation_breach_total{run_id=~\"$run_id\"}[$__range])) or vector(0)", "legendFormat": "Breaches", "refId": "A" }],
+      "title": "Isolation Breaches",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "id": 6,
+      "targets": [{ "expr": "sum by (cls) (rate(k6_http_reqs_total{run_id=~\"$run_id\"}[$__rate_interval]))", "legendFormat": "{{cls}}", "refId": "A" }],
+      "title": "Throughput by Request Class",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "fieldConfig": { "defaults": { "unit": "ms" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "id": 7,
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(k6_http_req_duration_milliseconds_bucket{run_id=~\"$run_id\",method=\"POST\",cls!~\"replay|conflict|admin\"}[$__rate_interval])) by (vmrange))", "legendFormat": "write p50", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(k6_http_req_duration_milliseconds_bucket{run_id=~\"$run_id\",method=\"POST\",cls!~\"replay|conflict|admin\"}[$__rate_interval])) by (vmrange))", "legendFormat": "write p95", "refId": "B" },
+        { "expr": "histogram_quantile(0.99, sum(rate(k6_http_req_duration_milliseconds_bucket{run_id=~\"$run_id\",method=\"POST\",cls!~\"replay|conflict|admin\"}[$__rate_interval])) by (vmrange))", "legendFormat": "write p99", "refId": "C" }
+      ],
+      "title": "Write Latency Quantiles (p50 / p95 / p99)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "fieldConfig": { "defaults": { "unit": "ms" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "id": 8,
+      "targets": [{ "expr": "topk(10, histogram_quantile(0.99, sum by (tenant, vmrange) (rate(k6_http_req_duration_milliseconds_bucket{run_id=~\"$run_id\",tenant!=\"_admin\",tenant=~\"$tenant\"}[$__rate_interval]))))", "legendFormat": "{{tenant}}", "refId": "A" }],
+      "title": "Top 10 Tenants by p99 Latency",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100 }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "id": 9,
+      "targets": [{ "expr": "100 * (1 - avg by (role) (rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval])))", "legendFormat": "{{role}} CPU%", "refId": "A" }],
+      "title": "Host CPU Utilization (BE / DB / LoadGen)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+      "id": 10,
+      "targets": [
+        { "expr": "k6_vus{run_id=~\"$run_id\"}", "legendFormat": "k6 VUs", "refId": "A" },
+        { "expr": "argus_go_goroutines", "legendFormat": "Go goroutines", "refId": "B" },
+        { "expr": "argus_go_process_resident_memory_bytes / 1024 / 1024", "legendFormat": "Go RSS (MiB)", "refId": "C" }
+      ],
+      "title": "Concurrency & Backend Memory",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+      "id": 11,
+      "targets": [
+        { "expr": "rate(argus_db_pool_acquire_total[$__rate_interval])", "legendFormat": "Pool acquire/s", "refId": "A" },
+        { "expr": "rate(argus_db_pool_empty_acquire_total[$__rate_interval])", "legendFormat": "Pool empty acquire/s", "refId": "B" },
+        { "expr": "rate(argus_governor_rejected_rate_total[$__rate_interval]) + rate(argus_governor_rejected_inflight_total[$__rate_interval])", "legendFormat": "Governor 429/s", "refId": "C" }
+      ],
+      "title": "DB Pool & Tenant Governor",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 28 },
+      "id": 12,
+      "targets": [
+        { "expr": "argus_outbox_count", "legendFormat": "outbox {{status}}", "refId": "A" },
+        { "expr": "argus_outbox_oldest_age_seconds", "legendFormat": "outbox age s ({{status}})", "refId": "B" },
+        { "expr": "pgbouncer_pools_client_waiting_connections", "legendFormat": "pgb waiting ({{database}})", "refId": "C" },
+        { "expr": "rate(argus_outbox_relay_processed_total[$__rate_interval])", "legendFormat": "relay sent/s", "refId": "D" }
+      ],
+      "title": "Outbox & PgBouncer Saturation",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 28 },
+      "id": 13,
+      "targets": [
+        { "expr": "rate(node_disk_writes_completed_total{role=\"db\"}[$__rate_interval])", "legendFormat": "DB writes/s ({{device}})", "refId": "A" },
+        { "expr": "100 * rate(node_disk_io_time_seconds_total{role=\"db\"}[$__rate_interval])", "legendFormat": "DB disk util% ({{device}})", "refId": "B" },
+        { "expr": "rate(argus_pg_wal_bytes[$__rate_interval]) / 1024 / 1024", "legendFormat": "PG WAL MiB/s", "refId": "C" },
+        { "expr": "argus_pg_waits_sessions", "legendFormat": "PG wait {{wait_key}}", "refId": "D" }
+      ],
+      "title": "PostgreSQL I/O, WAL & Wait Events",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": ["argus-forge", "tenancy"],
+  "templating": {
+    "list": [
+      {
+        "current": { "selected": false, "text": "All", "value": "$__all" },
+        "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+        "definition": "label_values(k6_http_reqs_total, run_id)",
+        "includeAll": true,
+        "multi": false,
+        "name": "run_id",
+        "query": "label_values(k6_http_reqs_total, run_id)",
+        "refresh": 2,
+        "type": "query"
+      },
+      {
+        "current": { "selected": false, "text": "All", "value": "$__all" },
+        "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+        "definition": "label_values(k6_http_reqs_total{run_id=~\"$run_id\"}, tenant)",
+        "includeAll": true,
+        "multi": true,
+        "name": "tenant",
+        "query": "label_values(k6_http_reqs_total{run_id=~\"$run_id\"}, tenant)",
+        "refresh": 2,
+        "type": "query"
+      }
+    ]
+  },
+  "time": { "from": "now-15m", "to": "now" },
+  "title": "Argus Forge Multi-Tenancy Overview",
+  "uid": "argus-tenancy-overview",
+  "version": 1
+}

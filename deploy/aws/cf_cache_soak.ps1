@@ -5,7 +5,7 @@ param(
 
     [string]$StackName = "argus-edge-backend",
     [string]$Region = "ap-south-1",
-    [string]$Profile = "default",
+    [string]$Profile = $(if ($env:AWS_PROFILE) { $env:AWS_PROFILE } else { "default" }),
     [string]$EdgeUrl = "",
     [int]$Iterations = 24,
     [int]$DurationSeconds = 5400,
@@ -13,7 +13,7 @@ param(
     [int]$Concurrency = 16,
     [int]$Items = 1500,
     [double]$ZipfExponent = 1.15,
-    [string]$PurgeToken = "REDACTED_PURGE_TOKEN"
+    [string]$PurgeToken = $env:ARGUS_PURGE_TOKEN
 )
 
 $ErrorActionPreference = "Stop"

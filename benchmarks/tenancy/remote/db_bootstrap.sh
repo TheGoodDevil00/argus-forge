@@ -61,6 +61,7 @@ docker run -d --name argus-pgbouncer --network argus-net --memory=512m --restart
   -e RESERVE_POOL_TIMEOUT=2 \
   -e MAX_PREPARED_STATEMENTS=200 \
   -e SERVER_FAST_CLOSE=0 \
+  -e IGNORE_STARTUP_PARAMETERS=extra_float_digits \
   -e ADMIN_USERS=postgres,argus \
   edoburu/pgbouncer:v1.26.1-p0
 

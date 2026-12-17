@@ -504,6 +504,7 @@ type tenancyDeps struct {
 	batcher      *httpadapter.OrderBatcher
 	relay        *db.OutboxRelay
 	transport    *mail.SmtpTransport
+	smtpHost     string
 	idemPruned   *atomic.Int64
 	outboxPruned *atomic.Int64
 	writeJSON    func(http.ResponseWriter, *http.Request, int, any)
@@ -511,6 +512,7 @@ type tenancyDeps struct {
 }
 
 func registerTenancyRoutes(mux *http.ServeMux, d tenancyDeps) {
+	registerMetricsRoute(mux, d)
 	mux.HandleFunc("GET /admin/runtime", func(w http.ResponseWriter, r *http.Request) {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)

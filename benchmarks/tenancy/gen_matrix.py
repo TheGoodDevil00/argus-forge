@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Generate, validate, and resolve the Argus Forge multi-tenancy test matrix."""
-import argparse, copy, json, math, os, re, sys
+import argparse
+import copy
+import json
+import math
+import os
+import re
 
 PLACEHOLDER_RE = re.compile(r"^\{([A-Z_]+)(?:\*([0-9.]+))?\}$")
 ALLOWED_VARS = {"C", "R_HIGH", "R_LOW", "R_CAP", "N_CAP", "N"}

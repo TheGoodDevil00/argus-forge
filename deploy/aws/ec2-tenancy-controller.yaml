@@ -30,6 +30,11 @@ Parameters:
     Type: String
     AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
     Description: Ephemeral S3 bucket name for controller code, Docker image tarballs, and campaign checkpoints
+  VpcCidr:
+    Type: String
+    Default: "172.31.0.0/16"
+    AllowedPattern: "^[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}/[0-9]{1,2}$"
+    Description: VPC CIDR allowed to push k6 OTLP metrics (8428) and receive Prometheus scrapes (9001/9100/9187/9127)
 
 Resources:
   CtrlBucket:
@@ -191,14 +196,55 @@ Resources:
   CtrlSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Argus tenancy controller - egress only, SSM managed
+      GroupDescription: Argus tenancy controller - VPC-scoped OTLP/scrape + SSM-only access
       VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8428
+          ToPort: 8428
+          CidrIp: !Ref VpcCidr
+          Description: OTLP metrics ingest to VictoriaMetrics from LoadGen within VPC
       SecurityGroupEgress:
+        - IpProtocol: udp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: 0.0.0.0/0
+          Description: DNS UDP outbound for dnf, Docker pulls, AWS APIs, and Cloudflare Workers
+        - IpProtocol: tcp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: 0.0.0.0/0
+          Description: DNS TCP outbound
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP outbound for package repo metadata/redirects
         - IpProtocol: tcp
           FromPort: 443
           ToPort: 443
           CidrIp: 0.0.0.0/0
-          Description: HTTPS outbound to AWS APIs, SSM, S3, and Cloudflare Workers
+          Description: HTTPS outbound to AWS APIs, SSM, S3, Docker Hub, and Cloudflare Workers
+        - IpProtocol: tcp
+          FromPort: 9001
+          ToPort: 9001
+          CidrIp: !Ref VpcCidr
+          Description: Scrape Go backend /metrics inside VPC
+        - IpProtocol: tcp
+          FromPort: 9100
+          ToPort: 9100
+          CidrIp: !Ref VpcCidr
+          Description: Scrape node_exporter inside VPC
+        - IpProtocol: tcp
+          FromPort: 9127
+          ToPort: 9127
+          CidrIp: !Ref VpcCidr
+          Description: Scrape pgbouncer_exporter inside VPC
+        - IpProtocol: tcp
+          FromPort: 9187
+          ToPort: 9187
+          CidrIp: !Ref VpcCidr
+          Description: Scrape postgres_exporter inside VPC
 
   CtrlInstance:
     Type: AWS::EC2::Instance
@@ -225,14 +271,19 @@ Resources:
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash
-          set -euo pipefail
-          mkdir -p /opt/argus-ctrl
+          set -euxo pipefail
+          exec > /var/log/argus-ctrl-userdata.log 2>&1
+          mkdir -p /opt/argus-ctrl/vm /opt/argus-ctrl/vmdata /opt/argus-ctrl/grafana
           if [ ! -f /swapfile ]; then
             fallocate -l 2G /swapfile
             chmod 600 /swapfile
             mkswap /swapfile
             swapon /swapfile
           fi
+          dnf install -y docker
+          systemctl enable --now docker
+          docker pull victoriametrics/victoria-metrics:v1.158.0 || true
+          docker pull grafana/grafana:13.4.0 || true
           setsid nohup sh -c 'sleep 93600 && shutdown -h now' >/var/log/argus-ctrl-failsafe.log 2>&1 < /dev/null &
       Tags:
         - Key: Name
@@ -245,3 +296,5 @@ Outputs:
     Value: !Ref CtrlBucket
   CtrlInstanceId:
     Value: !Ref CtrlInstance
+  CtrlPrivateIp:
+    Value: !GetAtt CtrlInstance.PrivateIp

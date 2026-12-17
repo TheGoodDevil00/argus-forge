@@ -4,12 +4,12 @@ param(
 
     [string]$StackName = "argus-go-spike",
     [string]$Region = "ap-south-1",
-    [string]$Profile = "default",
-    [string]$VpcId = "vpc-REDACTED",
-    [string]$SubnetId = "subnet-REDACTED",
+    [string]$Profile = $(if ($env:AWS_PROFILE) { $env:AWS_PROFILE } else { "default" }),
+    [string]$VpcId = $env:ARGUS_AWS_VPC_ID,
+    [string]$SubnetId = $env:ARGUS_AWS_SUBNET_ID,
     [string]$DbInstanceType = "m7i-flex.large",
     [string]$BackendInstanceType = "c7i-flex.large",
-    [string]$LoadGenInstanceType = "m7i-flex.large",
+    [string]$LoadGenInstanceType = "c7i-flex.large",
 
     [string]$WarmupDuration = "2m",
     [string]$RampUpDuration = "15s",

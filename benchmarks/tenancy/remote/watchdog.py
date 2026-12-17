@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-import json, os, sys, time, urllib.request
+import json
+import os
+import sys
+import time
+import urllib.request
 
 OUT = sys.argv[1]
 env = {}

@@ -18,9 +18,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
-
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMP_DIR = ROOT / "temp" / "tenancy"
@@ -31,13 +32,15 @@ MATRIX_PATH = ROOT / "benchmarks" / "tenancy" / "test_matrix.json"
 GEN_MATRIX_PY = ROOT / "benchmarks" / "tenancy" / "gen_matrix.py"
 ANALYZE_PY = ROOT / "benchmarks" / "tenancy" / "analyze_tenancy.py"
 PUBLISH_PY = ROOT / "benchmarks" / "tenancy" / "publish_summary.py"
+CTRL_MON_SH = ROOT / "benchmarks" / "tenancy" / "remote" / "ctrl_monitoring.sh"
+VM_REDUCE_PY = ROOT / "benchmarks" / "tenancy" / "remote" / "vm_to_reduced.py"
 RESULTS_DIR = ROOT / "benchmarks" / "tenancy" / "results"
 REPORT_PATH = ROOT / "docs" / "TENANCY-TEST-RESULTS.md"
 
 PARITY_INSTANCE_TYPES = {
     "db": "m7i-flex.large",
     "backend": "c7i-flex.large",
-    "loadgen": "m7i-flex.large",
+    "loadgen": "c7i-flex.large",
 }
 
 SESSION_FAILSAFE_HOURS = {
@@ -54,11 +57,11 @@ class CampaignError(RuntimeError):
 
 
 def log(msg: str) -> None:
-    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ts = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     print(f"[{ts}] {msg}", flush=True)
 
 
-def run_cmd(cmd: List[str], check: bool = True, timeout: int = 300, cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
+def run_cmd(cmd: list[str], check: bool = True, timeout: int = 300, cwd: Path | None = None) -> subprocess.CompletedProcess:
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=str(cwd or ROOT))
     if check and proc.returncode != 0:
         raise CampaignError(
@@ -83,13 +86,13 @@ def save_json(path: Path, data: Any) -> None:
     os.replace(tmp, path)
 
 
-def append_ledger(entry: Dict[str, Any]) -> None:
+def append_ledger(entry: dict[str, Any]) -> None:
     LEDGER_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(LEDGER_PATH, "a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(entry, separators=(",", ":")) + "\n")
 
 
-def default_state(stack_name: str) -> Dict[str, Any]:
+def default_state(stack_name: str) -> dict[str, Any]:
     return {
         "stack": stack_name,
         "bucket": "",
@@ -106,25 +109,25 @@ def default_state(stack_name: str) -> Dict[str, Any]:
     }
 
 
-def load_state(stack_name: str) -> Dict[str, Any]:
+def load_state(stack_name: str) -> dict[str, Any]:
     st = load_json(STATE_PATH)
     if isinstance(st, dict):
         return st
     return default_state(stack_name)
 
 
-def save_state(st: Dict[str, Any]) -> None:
+def save_state(st: dict[str, Any]) -> None:
     save_json(STATE_PATH, st)
 
 
-def load_progress() -> Dict[str, Any]:
+def load_progress() -> dict[str, Any]:
     prog = load_json(PROGRESS_PATH)
     if isinstance(prog, dict):
         return prog
     return {"completed_suites": [], "completed_tests": {}, "started_epoch": time.time(), "status": "RUNNING"}
 
 
-def save_progress(prog: Dict[str, Any]) -> None:
+def save_progress(prog: dict[str, Any]) -> None:
     save_json(PROGRESS_PATH, prog)
 
 
@@ -134,19 +137,40 @@ class CampaignConfig:
     stack_name: str = "argus-go-tenancy"
     ctrl_stack_name: str = "argus-go-tenancy-ctrl"
     ctrl_bucket: str = ""
-    vpc_id: str = "vpc-REDACTED"
-    subnet_id: str = "subnet-REDACTED"
+    vpc_id: str = ""
+    subnet_id: str = ""
     db_instance_type: str = PARITY_INSTANCE_TYPES["db"]
     backend_instance_type: str = PARITY_INSTANCE_TYPES["backend"]
     loadgen_instance_type: str = PARITY_INSTANCE_TYPES["loadgen"]
     db_volume_gib: int = 60
     loadgen_volume_gib: int = 40
-    suites: Tuple[str, ...] = ("A", "B", "C", "D", "E")
+    suites: tuple[str, ...] = ("A", "B", "C", "D", "E")
     telemetry_interval_min: int = 30
     max_campaign_hours: float = 25.0
     self_teardown: bool = True
     keep_on_hard_fail: bool = False
     resume: bool = False
+    ctrl_private_ip: str = ""
+
+
+def _detect_imds_private_ip() -> str:
+    """Detect EC2 IMDSv2 local-ipv4 when running on the controller instance; empty off-EC2."""
+    try:
+        tok_req = urllib.request.Request(
+            "http://169.254.169.254/latest/api/token",
+            method="PUT",
+            headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"},
+        )
+        with urllib.request.urlopen(tok_req, timeout=1.0) as r:
+            token = r.read().decode("utf-8").strip()
+        ip_req = urllib.request.Request(
+            "http://169.254.169.254/latest/meta-data/local-ipv4",
+            headers={"X-aws-ec2-metadata-token": token},
+        )
+        with urllib.request.urlopen(ip_req, timeout=1.0) as r:
+            return r.read().decode("utf-8").strip()
+    except Exception:
+        return ""
 
 
 _TRANSIENT_AWS_ERRS = (
@@ -178,10 +202,10 @@ class AwsClients:
         self.region = region
         self._run = runner
 
-    def aws(self, args: List[str], check: bool = True, timeout: int = 300, retries: int = 3) -> subprocess.CompletedProcess:
+    def aws(self, args: list[str], check: bool = True, timeout: int = 300, retries: int = 3) -> subprocess.CompletedProcess:
         cmd = ["aws", "--region", self.region, *args]
         attempts = max(1, retries if check else 1)
-        last_exc: Optional[Exception] = None
+        last_exc: Exception | None = None
         for att in range(1, attempts + 1):
             try:
                 proc = self._run(cmd, check=False, timeout=timeout)
@@ -203,14 +227,14 @@ class AwsClients:
             )
         raise CampaignError(f"AWS CLI failed after {attempts} attempts: {' '.join(cmd)} ({last_exc})")
 
-    def aws_json(self, args: List[str], timeout: int = 120) -> Any:
+    def aws_json(self, args: list[str], timeout: int = 120) -> Any:
         proc = self.aws([*args, "--output", "json"], check=True, timeout=timeout)
         return json.loads(proc.stdout) if proc.stdout.strip() else {}
 
     def account_id(self) -> str:
         return self.aws(["sts", "get-caller-identity", "--query", "Account", "--output", "text"]).stdout.strip()
 
-    def get_stack_outputs(self, stack_name: str) -> Dict[str, str]:
+    def get_stack_outputs(self, stack_name: str) -> dict[str, str]:
         data = self.aws_json(["cloudformation", "describe-stacks", "--stack-name", stack_name])
         stacks = data.get("Stacks") or []
         if not stacks:
@@ -221,11 +245,11 @@ class AwsClients:
         proc = self.aws(["cloudformation", "describe-stacks", "--stack-name", stack_name], check=False, timeout=60)
         return proc.returncode == 0
 
-    def describe_instance_types(self, instance_ids: List[str]) -> Dict[str, str]:
+    def describe_instance_types(self, instance_ids: list[str]) -> dict[str, str]:
         if not instance_ids:
             return {}
         data = self.aws_json(["ec2", "describe-instances", "--instance-ids", *instance_ids])
-        out: Dict[str, str] = {}
+        out: dict[str, str] = {}
         for res in data.get("Reservations") or []:
             for inst in res.get("Instances") or []:
                 out[inst["InstanceId"]] = inst.get("InstanceType", "")
@@ -287,7 +311,7 @@ class AwsClients:
                 except Exception:
                     pass
 
-    def _list_invocation_fallback(self, cmd_id: str, instance_id: str) -> Optional[Dict[str, Any]]:
+    def _list_invocation_fallback(self, cmd_id: str, instance_id: str) -> dict[str, Any] | None:
         """Query ListCommandInvocations when GetCommandInvocation lags or desyncs."""
         proc = self.aws(
             [
@@ -321,7 +345,7 @@ class AwsClients:
             }
         return None
 
-    def ssm_shell(self, instance_id: str, commands: List[str], timeout_seconds: int = 300) -> Dict[str, Any]:
+    def ssm_shell(self, instance_id: str, commands: list[str], timeout_seconds: int = 300) -> dict[str, Any]:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as tf:
             json.dump({"commands": commands}, tf)
             tmp_path = tf.name
@@ -385,7 +409,7 @@ class AwsClients:
         raise CampaignError(f"SSM command {cmd_id} on {instance_id} timed out after {timeout_seconds}s")
 
 
-def assert_parity_instances(cfg: CampaignConfig, out: Dict[str, str], aws_cli: AwsClients) -> None:
+def assert_parity_instances(cfg: CampaignConfig, out: dict[str, str], aws_cli: AwsClients) -> None:
     """Guarantee c7/m7 hardware parity on all 3 SUT/LoadGen EC2 instances."""
     role_to_id = {
         "db": out["DbInstanceId"],
@@ -418,11 +442,15 @@ def assert_parity_instances(cfg: CampaignConfig, out: Dict[str, str], aws_cli: A
 class RemoteCampaignRunner:
     """Executes all multi-tenancy benchmark suites autonomously on EC2."""
 
-    def __init__(self, cfg: CampaignConfig, aws_cli: Optional[AwsClients] = None):
+    def __init__(self, cfg: CampaignConfig, aws_cli: AwsClients | None = None):
         self.cfg = cfg
         self.aws = aws_cli or AwsClients(cfg.region)
-        self.sut_buckets_created: List[str] = []
-        self.active_sut_out: Optional[Dict[str, str]] = None
+        self.ctrl_ip = (cfg.ctrl_private_ip or "").strip() or os.environ.get("ARGUS_CTRL_PRIVATE_IP", "").strip()
+        if not self.ctrl_ip and os.path.exists("/sys/hypervisor/uuid"):
+            self.ctrl_ip = _detect_imds_private_ip()
+        self.vm_url = os.environ.get("ARGUS_VM_URL", "").strip() or ("http://127.0.0.1:8428" if self.ctrl_ip else "")
+        self.sut_buckets_created: list[str] = []
+        self.active_sut_out: dict[str, str] | None = None
         self.prog = load_progress() if cfg.resume else {
             "completed_suites": [],
             "completed_tests": {},
@@ -432,7 +460,7 @@ class RemoteCampaignRunner:
         if not cfg.resume:
             save_progress(self.prog)
 
-    def _node_id(self, out: Dict[str, str], role: str) -> str:
+    def _node_id(self, out: dict[str, str], role: str) -> str:
         mapping = {"db": "DbInstanceId", "backend": "BackendInstanceId", "loadgen": "LoadGenInstanceId"}
         if role not in mapping:
             raise CampaignError(f"Unknown node role: {role}")
@@ -453,6 +481,7 @@ class RemoteCampaignRunner:
         be_tail: str = "",
         db_tail: str = "",
         lg_tail: str = "",
+        vm_url: str = "",
         failsafe_epoch: int = 0,
     ) -> bool:
         if not PUBLISH_PY.exists():
@@ -476,6 +505,8 @@ class RemoteCampaignRunner:
             cmd.extend(["--db-tail", db_tail])
         if lg_tail:
             cmd.extend(["--lg-tail", lg_tail])
+        if vm_url:
+            cmd.extend(["--vm-url", vm_url])
         if failsafe_epoch > 0:
             cmd.extend(["--failsafe-epoch", str(failsafe_epoch)])
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -485,8 +516,31 @@ class RemoteCampaignRunner:
             log(f"[CF-WARN] publish_summary failed (non-fatal): {proc.stderr.strip()}")
         return proc.returncode == 0 and ("[CF-OK]" in proc.stdout or not (TEMP_DIR / "cf_config.json").exists())
 
-    def _publish_checkpoint(self, out: Dict[str, str], actual_id: str, suite: str, note: str = "") -> None:
+    def _publish_checkpoint(self, out: dict[str, str], actual_id: str, suite: str, note: str = "") -> None:
         if not (TEMP_DIR / "cf_config.json").exists():
+            return
+        if self.vm_url:
+            fs_epoch = 0
+            try:
+                lg_inv = self.aws.ssm_shell(
+                    self._node_id(out, "loadgen"),
+                    ["cat /opt/argus/deadline 2>/dev/null || echo 0"],
+                    timeout_seconds=30,
+                )
+                fs_epoch = int((lg_inv.get("StandardOutputContent") or "0").strip().splitlines()[-1])
+            except Exception:
+                fs_epoch = 0
+            try:
+                self._publish(
+                    "checkpoint",
+                    test_id=actual_id,
+                    suite=suite,
+                    note=note,
+                    vm_url=self.vm_url,
+                    failsafe_epoch=fs_epoch,
+                )
+            except Exception as exc:
+                log(f"[CF-WARN] VM checkpoint failed (non-fatal): {exc}")
             return
         be_tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False)
         db_tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False)
@@ -561,11 +615,11 @@ class RemoteCampaignRunner:
     def _ssm_shell_retry(
         self,
         instance_id: str,
-        commands: List[str],
+        commands: list[str],
         timeout_seconds: int = 300,
         attempts: int = 3,
         label: str = "",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Execute an idempotent SSM shell command with retries on transient SSM/CLI failures."""
         tag = label or instance_id
         for att in range(1, max(1, attempts) + 1):
@@ -583,17 +637,17 @@ class RemoteCampaignRunner:
 
     def _invoke_remote(
         self,
-        out: Dict[str, str],
+        out: dict[str, str],
         role: str,
         script: str,
-        args: List[str] = (),
+        args: list[str] = (),
         timeout_seconds: int = 300,
         sync: bool = False,
     ) -> str:
         node_id = self._node_id(out, role)
         bucket = out["ArtifactBucketName"]
         arg_str = " ".join(shlex.quote(str(a)) for a in args)
-        cmds: List[str] = []
+        cmds: list[str] = []
         if sync:
             cmds.extend([
                 "mkdir -p /opt/argus/remote /var/log/argus",
@@ -611,7 +665,7 @@ class RemoteCampaignRunner:
             )
         return inv.get("StandardOutputContent", "").strip()
 
-    def _set_profile(self, out: Dict[str, str], profile: str, image: str) -> None:
+    def _set_profile(self, out: dict[str, str], profile: str, image: str) -> None:
         st = load_state(self.cfg.stack_name)
         log(f"[PROFILE] Switching Go backend -> profile={profile} image={image}")
         res = self._invoke_remote(
@@ -622,7 +676,7 @@ class RemoteCampaignRunner:
         st["current_image"] = image
         save_state(st)
 
-    def _extend_failsafes(self, out: Dict[str, str], hours: float) -> None:
+    def _extend_failsafes(self, out: dict[str, str], hours: float) -> None:
         for role in ("db", "backend", "loadgen"):
             dl = self._invoke_remote(out, role, "extend_failsafe.sh", [str(hours)], timeout_seconds=60)
             log(f"[FAILSAFE] {role} deadline={dl} (+{hours}h)")
@@ -652,9 +706,9 @@ class RemoteCampaignRunner:
                 local_img = TEMP_DIR / "images" / f"argus-go-bench-{tag}.tar.gz"
                 self.aws.aws(["s3", "cp", str(local_img), f"s3://{sut_bucket}/{obj}", "--quiet"], timeout=300)
 
-    def _up_sut_stack(self, suite: str, profile: str, image: str, hours: float) -> Dict[str, str]:
+    def _up_sut_stack(self, suite: str, profile: str, image: str, hours: float) -> dict[str, str]:
         acct = self.aws.account_id()
-        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
+        stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d%H%M%S")
         sut_bucket = f"argus-tenancy-{acct}-{self.cfg.region}-{suite.lower()}-{stamp}"
         self.sut_buckets_created.append(sut_bucket)
         tpl = ROOT / "deploy" / "aws" / "ec2-go-spike.yaml"
@@ -665,6 +719,22 @@ class RemoteCampaignRunner:
             f"BE={self.cfg.backend_instance_type}, "
             f"LG={self.cfg.loadgen_instance_type} {self.cfg.loadgen_volume_gib}G)..."
         )
+        if self.ctrl_ip and CTRL_MON_SH.exists():
+            log(f"[CTRL-MON] Ensuring VictoriaMetrics & Grafana (ctrl_ip={self.ctrl_ip})...")
+            run_cmd(["bash", str(CTRL_MON_SH), "ensure"], timeout=300)
+        param_overrides = [
+            f"VpcId={self.cfg.vpc_id}",
+            f"SubnetId={self.cfg.subnet_id}",
+            f"DbInstanceType={self.cfg.db_instance_type}",
+            f"BackendInstanceType={self.cfg.backend_instance_type}",
+            f"LoadGenInstanceType={self.cfg.loadgen_instance_type}",
+            f"DbVolumeSizeGiB={self.cfg.db_volume_gib}",
+            f"LoadGenVolumeSizeGiB={self.cfg.loadgen_volume_gib}",
+            "AmiId=/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
+            f"ArtifactBucketName={sut_bucket}",
+        ]
+        if self.ctrl_ip:
+            param_overrides.append(f"MonitorCidr={self.ctrl_ip}/32")
         self.aws.aws(
             [
                 "cloudformation", "deploy",
@@ -673,15 +743,7 @@ class RemoteCampaignRunner:
                 "--capabilities", "CAPABILITY_IAM",
                 "--no-fail-on-empty-changeset",
                 "--parameter-overrides",
-                f"VpcId={self.cfg.vpc_id}",
-                f"SubnetId={self.cfg.subnet_id}",
-                f"DbInstanceType={self.cfg.db_instance_type}",
-                f"BackendInstanceType={self.cfg.backend_instance_type}",
-                f"LoadGenInstanceType={self.cfg.loadgen_instance_type}",
-                f"DbVolumeSizeGiB={self.cfg.db_volume_gib}",
-                f"LoadGenVolumeSizeGiB={self.cfg.loadgen_volume_gib}",
-                "AmiId=/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
-                f"ArtifactBucketName={sut_bucket}",
+                *param_overrides,
             ],
             timeout=900,
         )
@@ -691,7 +753,7 @@ class RemoteCampaignRunner:
 
         self._stage_sut_bucket_from_ctrl(out["ArtifactBucketName"])
 
-        boot_meta: Dict[str, str] = {}
+        boot_meta: dict[str, str] = {}
         for role in ("db", "backend", "loadgen"):
             inst_id = self._node_id(out, role)
             self.aws.aws(
@@ -746,14 +808,22 @@ class RemoteCampaignRunner:
         }
         st["sessions"] = list(st.get("sessions") or []) + [{
             "suite": suite,
-            "start": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "start": datetime.datetime.now(datetime.UTC).isoformat(),
             "boot": boot_meta,
         }]
         save_state(st)
 
         self._set_profile(out, profile, image)
         for role in ("db", "backend", "loadgen"):
-            self._invoke_remote(out, role, "samplers.sh", ["start", role], timeout_seconds=60)
+            self._invoke_remote(out, role, "samplers.sh", ["start", role], timeout_seconds=180)
+        if self.ctrl_ip and CTRL_MON_SH.exists():
+            run_cmd(
+                [
+                    "bash", str(CTRL_MON_SH), "set-targets",
+                    out["DbPrivateIp"], out["BackendPrivateIp"], out["LoadGenPrivateIp"],
+                ],
+                timeout=60,
+            )
 
         log(
             f"[UP] Suite {suite} stack ready: DB={out['DbPrivateIp']} "
@@ -784,6 +854,8 @@ class RemoteCampaignRunner:
                 timeout=300,
             )
 
+        if self.ctrl_ip and CTRL_MON_SH.exists():
+            run_cmd(["bash", str(CTRL_MON_SH), "clear-targets"], check=False, timeout=60)
         self.aws.delete_stack_and_wait(self.cfg.stack_name, bucket)
         self.active_sut_out = None
         st = load_state(self.cfg.stack_name)
@@ -806,15 +878,15 @@ class RemoteCampaignRunner:
         self._publish("teardown", note=f"{reason}; NonTerminatedSUT={rem_inst}")
 
     def run_test(
-        self, out: Dict[str, str], entry_id: str, actual_id: str = "", n_override: int = 0, attempt: int = 1
-    ) -> Dict[str, Any]:
+        self, out: dict[str, str], entry_id: str, actual_id: str = "", n_override: int = 0, attempt: int = 1
+    ) -> dict[str, Any]:
         actual = actual_id or entry_id
         st = load_state(self.cfg.stack_name)
         bucket = out["ArtifactBucketName"]
         db_ip = out["DbPrivateIp"]
         be_ip = out["BackendPrivateIp"]
         lg_id = out["LoadGenInstanceId"]
-        run_id = f"{actual}-{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d%H%M%S')}"
+        run_id = f"{actual}-{datetime.datetime.now(datetime.UTC).strftime('%Y%m%d%H%M%S')}"
         test_local = TEMP_DIR / actual
         if attempt > 1:
             shutil.rmtree(test_local, ignore_errors=True)
@@ -839,7 +911,7 @@ class RemoteCampaignRunner:
         if st.get("current_profile") != manifest["profile"] or st.get("current_image") != manifest["image"]:
             self._set_profile(out, manifest["profile"], manifest["image"])
 
-        start_utc = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        start_utc = datetime.datetime.now(datetime.UTC).isoformat()
         script = manifest["script"]
         if script == "smoke":
             sm_out = self._invoke_remote(out, "loadgen", "smoke_functional.sh", [be_ip], timeout_seconds=180)
@@ -895,11 +967,12 @@ class RemoteCampaignRunner:
                     raise CampaignError(f"Failed arming fault {fault['kind']} on {fault['host']}")
 
             pre_clean = f"rm -rf /opt/k6/out/{actual} && mkdir -p /opt/k6/out/{actual}" if attempt > 1 else f"rm -f /opt/k6/out/{actual}/DONE"
+            ctrl_vm_addr = f"{self.ctrl_ip}:8428" if self.ctrl_ip else ""
             launch = self._ssm_shell_retry(
                 lg_id,
                 [
                     pre_clean,
-                    f"setsid nohup bash /opt/argus/remote/run_test.sh {actual} {script} {bucket} "
+                    f"setsid nohup bash /opt/argus/remote/run_test.sh {actual} {script} {bucket} {ctrl_vm_addr} "
                     f">/opt/k6/out/{actual}.runner.log 2>&1 < /dev/null &",
                 ],
                 timeout_seconds=60,
@@ -963,23 +1036,6 @@ class RemoteCampaignRunner:
             self._invoke_remote(out, "db", "audit_db.sh", [actual, bucket, match_flag], timeout_seconds=300)
             self._invoke_remote(out, "backend", "audit_go.sh", [actual, bucket], timeout_seconds=120)
 
-            for role, fn in (
-                ("db", "db_metrics.jsonl"),
-                ("backend", "backend_metrics.jsonl"),
-                ("backend", "tenant_stats.jsonl"),
-                ("loadgen", "loadgen_metrics.jsonl"),
-            ):
-                nid = self._node_id(out, role)
-                self._ssm_shell_retry(
-                    nid,
-                    [
-                        f"python3 /opt/argus/remote/slice_jsonl.py /var/log/argus/{fn} /tmp/{actual}_{fn} {s_ep} {e_ep}",
-                        f"aws s3 cp /tmp/{actual}_{fn} s3://{bucket}/soak/tenancy/{actual}/{fn} --quiet && rm -f /tmp/{actual}_{fn}",
-                    ],
-                    timeout_seconds=240,
-                    attempts=3,
-                    label=f"{actual}/slice_{fn}",
-                )
             for fault in manifest.get("faults") or []:
                 fnid = self._node_id(out, fault["host"])
                 self._ssm_shell_retry(
@@ -990,10 +1046,49 @@ class RemoteCampaignRunner:
                     label=f"{actual}/faults_up",
                 )
 
-            self.aws.aws(
-                ["s3", "cp", f"s3://{bucket}/soak/tenancy/{actual}/", str(test_local), "--recursive", "--exclude", "k6.csv.gz", "--quiet"],
-                timeout=300,
-            )
+            if self.vm_url:
+                time.sleep(6)
+                self.aws.aws(
+                    ["s3", "cp", f"s3://{bucket}/soak/tenancy/{actual}/", str(test_local), "--recursive", "--exclude", "k6.csv.gz", "--quiet"],
+                    timeout=300,
+                )
+                run_cmd(
+                    [
+                        sys.executable, str(VM_REDUCE_PY),
+                        "--vm-url", self.vm_url,
+                        "--out-dir", str(test_local),
+                        "--tid", actual,
+                        "--start", f"{s_ep:.3f}",
+                        "--end", f"{e_ep:.3f}",
+                    ],
+                    timeout=300,
+                )
+                for fn in ("reduced.json", "backend_metrics.jsonl", "db_metrics.jsonl", "loadgen_metrics.jsonl"):
+                    fp = test_local / fn
+                    if fp.exists():
+                        self.aws.aws(["s3", "cp", str(fp), f"s3://{bucket}/soak/tenancy/{actual}/{fn}", "--quiet"], check=False, timeout=120)
+            else:
+                for role, fn in (
+                    ("db", "db_metrics.jsonl"),
+                    ("backend", "backend_metrics.jsonl"),
+                    ("backend", "tenant_stats.jsonl"),
+                    ("loadgen", "loadgen_metrics.jsonl"),
+                ):
+                    nid = self._node_id(out, role)
+                    self._ssm_shell_retry(
+                        nid,
+                        [
+                            f"python3 /opt/argus/remote/slice_jsonl.py /var/log/argus/{fn} /tmp/{actual}_{fn} {s_ep} {e_ep}",
+                            f"aws s3 cp /tmp/{actual}_{fn} s3://{bucket}/soak/tenancy/{actual}/{fn} --quiet && rm -f /tmp/{actual}_{fn}",
+                        ],
+                        timeout_seconds=240,
+                        attempts=3,
+                        label=f"{actual}/slice_{fn}",
+                    )
+                self.aws.aws(
+                    ["s3", "cp", f"s3://{bucket}/soak/tenancy/{actual}/", str(test_local), "--recursive", "--exclude", "k6.csv.gz", "--quiet"],
+                    timeout=300,
+                )
 
         an_proc = run_cmd([sys.executable, str(ANALYZE_PY), "--test", actual, "--verdict"], timeout=180)
         v_lines = [ln for ln in an_proc.stdout.splitlines() if ln.startswith("VERDICT_JSON:")]
@@ -1015,7 +1110,7 @@ class RemoteCampaignRunner:
             "id": actual,
             "attempt": attempt,
             "start_utc": start_utc,
-            "end_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "end_utc": datetime.datetime.now(datetime.UTC).isoformat(),
             "profile": manifest["profile"],
             "image": manifest["image"],
             "k6_exit": k6_exit,
@@ -1040,8 +1135,8 @@ class RemoteCampaignRunner:
         return verdict
 
     def run_test_with_retry(
-        self, out: Dict[str, str], entry_id: str, actual_id: str = "", n_override: int = 0, max_invalid_retries: int = 1
-    ) -> Dict[str, Any]:
+        self, out: dict[str, str], entry_id: str, actual_id: str = "", n_override: int = 0, max_invalid_retries: int = 1
+    ) -> dict[str, Any]:
         att = 1
         v = self.run_test(out, entry_id, actual_id, n_override, attempt=att)
         while v.get("verdict") == "INVALID" and att <= max_invalid_retries:
@@ -1051,7 +1146,7 @@ class RemoteCampaignRunner:
         v["_attempt"] = att
         return v
 
-    def _run_suite_a(self, out: Dict[str, str], matrix: List[Dict[str, Any]]) -> None:
+    def _run_suite_a(self, out: dict[str, str], matrix: list[dict[str, Any]]) -> None:
         done = self.prog.get("completed_tests") or {}
         st = load_state(self.cfg.stack_name)
         if not (self.cfg.resume and done.get("A00") == "PASS"):
@@ -1114,7 +1209,7 @@ class RemoteCampaignRunner:
                         raise
                     time.sleep(5)
 
-    def _run_suite_b(self, out: Dict[str, str]) -> None:
+    def _run_suite_b(self, out: dict[str, str]) -> None:
         coarse = [40, 80, 120, 160, 200, 240, 280, 320]
         n_pass, n_fail, fail_verdict = 0, None, None
         for n in coarse:
@@ -1160,7 +1255,7 @@ class RemoteCampaignRunner:
             raise CampaignError("Capacity < 10 tenants (n_pass=0); cannot run confirmation.")
 
         retries = 0
-        vc: Dict[str, Any] = {}
+        vc: dict[str, Any] = {}
         while True:
             vc = self.run_test_with_retry(out, "E2C-TEMPLATE", f"E2C-N{n_pass:03d}", n_pass)
             if vc.get("verdict") == "PASS":
@@ -1183,7 +1278,7 @@ class RemoteCampaignRunner:
         for tid in ("E2T-090", "E2T-100", "E2T-110"):
             self.run_test_with_retry(out, tid)
 
-    def _run_generic_suite(self, out: Dict[str, str], matrix: List[Dict[str, Any]], suite: str) -> None:
+    def _run_generic_suite(self, out: dict[str, str], matrix: list[dict[str, Any]], suite: str) -> None:
         done = self.prog.get("completed_tests") or {}
         err_streak = 0
         for e in matrix:
@@ -1202,12 +1297,12 @@ class RemoteCampaignRunner:
                     time.sleep(5)
 
     def build_final_bundle(self, status: str) -> Path:
-        results_files: Dict[str, Any] = {}
+        results_files: dict[str, Any] = {}
         if RESULTS_DIR.exists():
             for p in sorted(RESULTS_DIR.glob("*.json")):
                 results_files[p.name] = load_json(p, {})
 
-        verdicts: Dict[str, Any] = {}
+        verdicts: dict[str, Any] = {}
         if TEMP_DIR.exists():
             for vf in sorted(TEMP_DIR.glob("*/verdict.json")):
                 verdicts[vf.parent.name] = load_json(vf, {})
@@ -1309,14 +1404,14 @@ class RemoteCampaignRunner:
         return 0 if status == "COMPLETED" else 1
 
 
-def parse_args(argv: Optional[List[str]] = None) -> CampaignConfig:
+def parse_args(argv: list[str] | None = None) -> CampaignConfig:
     ap = argparse.ArgumentParser()
     ap.add_argument("--region", default="ap-south-1")
     ap.add_argument("--stack-name", default="argus-go-tenancy")
     ap.add_argument("--ctrl-stack-name", default="argus-go-tenancy-ctrl")
     ap.add_argument("--ctrl-bucket", default="")
-    ap.add_argument("--vpc-id", default="vpc-REDACTED")
-    ap.add_argument("--subnet-id", default="subnet-REDACTED")
+    ap.add_argument("--vpc-id", default=os.environ.get("ARGUS_AWS_VPC_ID", ""))
+    ap.add_argument("--subnet-id", default=os.environ.get("ARGUS_AWS_SUBNET_ID", ""))
     ap.add_argument("--db-volume-gib", type=int, default=60)
     ap.add_argument("--loadgen-volume-gib", type=int, default=40)
     ap.add_argument("--suites", default="A,B,C,D,E")
@@ -1325,6 +1420,7 @@ def parse_args(argv: Optional[List[str]] = None) -> CampaignConfig:
     ap.add_argument("--no-self-teardown", action="store_true")
     ap.add_argument("--keep-on-hard-fail", action="store_true")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--ctrl-private-ip", default="")
     ns = ap.parse_args(argv)
     suites = tuple(s.strip().upper() for s in ns.suites.split(",") if s.strip())
     return CampaignConfig(
@@ -1342,6 +1438,7 @@ def parse_args(argv: Optional[List[str]] = None) -> CampaignConfig:
         self_teardown=not ns.no_self_teardown,
         keep_on_hard_fail=ns.keep_on_hard_fail,
         resume=ns.resume,
+        ctrl_private_ip=ns.ctrl_private_ip,
     )
 
 

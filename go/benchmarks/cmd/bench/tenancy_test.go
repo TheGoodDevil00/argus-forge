@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,6 +182,49 @@ func TestTenancyIndexDDLAndPurgeBatchSize(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("tenancyIndexDDL missing %q", want)
+		}
+	}
+}
+
+func TestMetricsEndpoint(t *testing.T) {
+	mux := http.NewServeMux()
+	cfg := loadTenancyConfig()
+	cfg.MultiTenant = false
+	gov := newTenantGovernor(cfg)
+	stats := newTenantStats(10)
+	stats.observe("t1", false, 201, time.Millisecond)
+	var idemPruned, outboxPruned atomic.Int64
+	idemPruned.Store(42)
+	outboxPruned.Store(17)
+
+	registerTenancyRoutes(mux, tenancyDeps{
+		cfg:          cfg,
+		gov:          gov,
+		stats:        stats,
+		idemPruned:   &idemPruned,
+		outboxPruned: &outboxPruned,
+		writeJSON:    func(http.ResponseWriter, *http.Request, int, any) {},
+		writeErr:     func(http.ResponseWriter, *http.Request, error) {},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"argus_go_up 1",
+		"argus_go_goroutines ",
+		"argus_go_process_resident_memory_bytes ",
+		"argus_idem_pruned_total 42",
+		"argus_outbox_pruned_total 17",
+		"argus_tenant_stats_tenants_seen 1",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("GET /metrics missing %q in:\n%s", want, body)
 		}
 	}
 }

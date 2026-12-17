@@ -16,7 +16,7 @@ class FakeAws(R.AwsClients):
         self.instance_types = instance_types or {
             "i-db": "m7i-flex.large",
             "i-be": "c7i-flex.large",
-            "i-lg": "m7i-flex.large",
+            "i-lg": "c7i-flex.large",
         }
         self.deleted_stacks = []
         self.emptied_buckets = []
@@ -69,7 +69,7 @@ class TestRemoteCampaignRunner(unittest.TestCase):
 
     def test_parity_instance_check_rejects_mismatched_ec2_actual(self):
         cfg = R.CampaignConfig()
-        aws = FakeAws(instance_types={"i-db": "m7i-flex.large", "i-be": "t3.small", "i-lg": "m7i-flex.large"})
+        aws = FakeAws(instance_types={"i-db": "m7i-flex.large", "i-be": "t3.small", "i-lg": "c7i-flex.large"})
         with self.assertRaises(R.CampaignError):
             R.assert_parity_instances(cfg, aws.get_stack_outputs("argus-go-tenancy"), aws)
 
@@ -292,6 +292,13 @@ class TestRemoteCampaignRunner(unittest.TestCase):
                 self.assertEqual(st["N_CAP"], 5)
                 self.assertEqual(st["R_CAP"], 125)
                 self.assertIn(("E2C-TEMPLATE", "E2C-N005", 5), seen)
+
+    def test_ctrl_private_ip_parses_and_sets_vm_url(self):
+        cfg = R.parse_args(["--ctrl-private-ip", "10.0.1.55", "--no-self-teardown"])
+        self.assertEqual(cfg.ctrl_private_ip, "10.0.1.55")
+        runner = R.RemoteCampaignRunner(cfg, aws_cli=FakeAws())
+        self.assertEqual(runner.ctrl_ip, "10.0.1.55")
+        self.assertEqual(runner.vm_url, "http://127.0.0.1:8428")
 
 
 if __name__ == "__main__":

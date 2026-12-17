@@ -1,0 +1,6 @@
+# Relabeling rules applied to all ingested metrics (OTLP from k6 + promscrape exporters)
+- if: '{__name__=~"k6_http_req_(blocked|connecting|tls_handshaking|sending|receiving)_.*|k6_iteration_duration_.*|k6_data_(sent|received).*"}'
+  action: drop
+
+- action: labeldrop
+  regex: '(telemetry_sdk_.*|service_.*|k6_feature_.*|scope_.*)'

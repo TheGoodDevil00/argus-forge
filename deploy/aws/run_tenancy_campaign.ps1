@@ -1,15 +1,15 @@
 param(
     [string]$Region = "ap-south-1",
-    [string]$Profile = "default",
-    [string]$VpcId = "",
-    [string]$SubnetId = "",
+    [string]$Profile = $(if ($env:AWS_PROFILE) { $env:AWS_PROFILE } else { "default" }),
+    [string]$VpcId = $env:ARGUS_AWS_VPC_ID,
+    [string]$SubnetId = $env:ARGUS_AWS_SUBNET_ID,
     [string]$SutStackName = "argus-go-tenancy",
     [string]$CtrlStackName = "argus-go-tenancy-ctrl",
     [string]$RunTag = "tenancy",
     [string]$CfConfigPath = "",
     [ValidateSet("m7i-flex.large")][string]$DbInstanceType = "m7i-flex.large",
     [ValidateSet("c7i-flex.large")][string]$BackendInstanceType = "c7i-flex.large",
-    [ValidateSet("m7i-flex.large")][string]$LoadGenInstanceType = "m7i-flex.large",
+    [ValidateSet("c7i-flex.large")][string]$LoadGenInstanceType = "c7i-flex.large",
     [ValidateSet("t3.small", "t3.micro", "t2.micro", "c7i-flex.large", "m7i-flex.large")][string]$ControllerInstanceType = "t3.small",
     [int]$DbVolumeSizeGiB = 60,
     [int]$LoadGenVolumeSizeGiB = 40,
@@ -371,20 +371,12 @@ Write-Host "[PREFLIGHT] Verifying c7/m7 parity instance types and Docker images.
 Write-Host "  SUT/LoadGen Parity: DB=$DbInstanceType (2 vCPU), Backend=$BackendInstanceType (2 vCPU), LoadGen=$LoadGenInstanceType (2 vCPU)" -ForegroundColor Gray
 Write-Host "  Controller Node   : $ControllerInstanceType (orchestration only)" -ForegroundColor Gray
 
-# Resolve VPC/Subnet defaults for ap-south-1 or default VPC in target region
+# Resolve VPC/Subnet defaults from the target region's default VPC when omitted
 if (-not $VpcId) {
-    if ($Region -eq "ap-south-1") {
-        $VpcId = "vpc-REDACTED"
-    } else {
-        $VpcId = (aws ec2 describe-vpcs --region $Region --profile $Profile --filters "Name=isDefault,Values=true" --query "Vpcs[0].VpcId" --output text).Trim()
-    }
+    $VpcId = (aws ec2 describe-vpcs --region $Region --profile $Profile --filters "Name=isDefault,Values=true" --query "Vpcs[0].VpcId" --output text).Trim()
 }
 if (-not $SubnetId) {
-    if ($Region -eq "ap-south-1") {
-        $SubnetId = "subnet-REDACTED"
-    } else {
-        $SubnetId = (aws ec2 describe-subnets --region $Region --profile $Profile --filters "Name=vpc-id,Values=$VpcId" "Name=default-for-az,Values=true" --query "Subnets[0].SubnetId" --output text).Trim()
-    }
+    $SubnetId = (aws ec2 describe-subnets --region $Region --profile $Profile --filters "Name=vpc-id,Values=$VpcId" "Name=default-for-az,Values=true" --query "Subnets[0].SubnetId" --output text).Trim()
 }
 if (-not $VpcId -or $VpcId -eq "None" -or -not $SubnetId -or $SubnetId -eq "None") {
     throw "Could not resolve VpcId/SubnetId in region '$Region'. Pass -VpcId and -SubnetId explicitly."
@@ -417,19 +409,22 @@ foreach ($tag in @("parity", "tenancy")) {
 
 $acct = (aws sts get-caller-identity --profile $Profile --query "Account" --output text).Trim()
 $ctrlBucket = "argus-tenancy-ctrl-$acct-$Region-" + (Get-Date -Format "yyyyMMddHHmmss")
+$VpcCidr = (aws ec2 describe-vpcs --region $Region --profile $Profile --vpc-ids $VpcId --query "Vpcs[0].CidrBlock" --output text).Trim()
+if (-not $VpcCidr -or $VpcCidr -eq "None") { $VpcCidr = "172.31.0.0/16" }
 
 Write-Host "[LAUNCH] Deploying controller stack '$CtrlStackName'..." -ForegroundColor Cyan
 aws cloudformation deploy --stack-name $CtrlStackName --template-file $CtrlTemplate --region $Region --profile $Profile `
     --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset `
     --parameter-overrides VpcId=$VpcId SubnetId=$SubnetId ControllerInstanceType=$ControllerInstanceType `
         AmiId="/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64" `
-        CtrlBucketName=$ctrlBucket
+        CtrlBucketName=$ctrlBucket VpcCidr=$VpcCidr
 if ($LASTEXITCODE -ne 0) { throw "Controller CloudFormation deploy failed." }
 
 $ctrlStack = Get-StackInfo $CtrlStackName
 $ctrlOuts = Get-OutputMap $ctrlStack
 $ctrlInstId = $ctrlOuts["CtrlInstanceId"]
 $ctrlBucketActual = $ctrlOuts["CtrlBucketName"]
+$ctrlPrivateIp = $ctrlOuts["CtrlPrivateIp"]
 
 Write-Host "[LAUNCH] Staging controller bundle and prebuilt Go images to s3://$ctrlBucketActual/..." -ForegroundColor Cyan
 $stage = Join-Path $env:TEMP "argus-tenancy-ctrl-stage"
@@ -502,7 +497,7 @@ if (-not $online) {
 
 $runnerCmd = "python3 /opt/argus-ctrl/benchmarks/tenancy/remote_campaign_runner.py" +
     " --region $Region --stack-name $SutStackName --ctrl-stack-name $CtrlStackName" +
-    " --ctrl-bucket $ctrlBucketActual --vpc-id $VpcId --subnet-id $SubnetId" +
+    " --ctrl-bucket $ctrlBucketActual --ctrl-private-ip $ctrlPrivateIp --vpc-id $VpcId --subnet-id $SubnetId" +
     " --db-volume-gib $DbVolumeSizeGiB --loadgen-volume-gib $LoadGenVolumeSizeGiB" +
     " --suites $Suites --telemetry-interval-min $TelemetryIntervalMinutes --max-campaign-hours $MaxCampaignHours"
 
@@ -510,8 +505,9 @@ $startInv = Invoke-CtrlSsm -InstanceId $ctrlInstId -Commands @(
     "set -euo pipefail",
     "mkdir -p /opt/argus-ctrl/temp/tenancy /opt/argus-ctrl/docs /opt/argus-ctrl/benchmarks/tenancy/results",
     "aws s3 cp s3://$ctrlBucketActual/ctrl/repo/ /opt/argus-ctrl/ --recursive --quiet",
-    "find /opt/argus-ctrl -type f \( -name '*.sh' -o -name '*.py' -o -name '*.sql' -o -name '*.env' -o -name '*.js' \) -exec sed -i 's/\r$//' {} +",
+    "find /opt/argus-ctrl -type f \( -name '*.sh' -o -name '*.py' -o -name '*.sql' -o -name '*.env' -o -name '*.js' -o -name '*.yml' -o -name '*.yaml' -o -name '*.json' \) -exec sed -i 's/\r$//' {} +",
     "chmod +x /opt/argus-ctrl/benchmarks/tenancy/remote_campaign_runner.py",
+    "chmod +x /opt/argus-ctrl/benchmarks/tenancy/remote/*.sh /opt/argus-ctrl/benchmarks/tenancy/remote/*.py",
     "systemctl reset-failed argus-tenancy-runner 2>/dev/null || true",
     "systemd-run --unit=argus-tenancy-runner --working-directory=/opt/argus-ctrl /bin/bash -c `"exec $runnerCmd >/opt/argus-ctrl/runner.log 2>&1`"",
     "sleep 2",

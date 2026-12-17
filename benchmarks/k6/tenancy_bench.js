@@ -55,7 +55,19 @@ function buildPlan(n, dist, prefix) {
   const tenants = [], cdf = []; let cum = 0;
   for (let i = 0; i < n; i++) {
     const share = w[i] / sum; cum += share; cdf.push(cum);
-    tenants.push({ id: tid(prefix, i + 1, 5), tier: names[i], share });
+    const id = tid(prefix, i + 1, 5);
+    const tier = names[i];
+    tenants.push({
+      id, tier, share,
+      tags: {
+        create: { name: 'POST /orders', tenant: id, tier, cls: 'create' },
+        create_email: { name: 'POST /orders', tenant: id, tier, cls: 'create_email' },
+        read: { name: 'GET /orders/{id}', tenant: id, tier, cls: 'read' },
+        replay: { name: 'POST /orders', tenant: id, tier, cls: 'replay' },
+        conflict: { name: 'POST /orders', tenant: id, tier, cls: 'conflict' },
+        probe: { name: 'GET /orders/{id} probe', tenant: id, tier, cls: 'probe' },
+      },
+    });
   }
   cdf[n - 1] = 1.0;
   return { tenants, cdf };
@@ -101,30 +113,32 @@ function create(t, o) {
     ? `{"sku":"plan-${sku}","send_email":${email},"pad":"${PAD}"}`
     : `{"sku":"plan-${sku}","send_email":${email}}`;
   const cls = o.cls || (email ? 'create_email' : 'create');
+  const tags = (t.tags && t.tags[cls]) || { name: 'POST /orders', tenant: t.id, tier: t.tier, cls };
+  const skipBody = (MIX === 'parity') || Boolean(o.noRemember);
   const res = http.post(`${BASE}/orders`, body, {
-    headers: hdrs(t.id, key, o.headers), tags: { name: 'POST /orders', tenant: t.id, tier: t.tier, cls },
-    responseCallback: o.cb || CB.create, responseType: 'text', timeout: '10s',
+    headers: hdrs(t.id, key, o.headers), tags,
+    responseCallback: o.cb || CB.create, responseType: skipBody ? 'none' : 'text', timeout: '10s',
   });
-  if (!o.noRemember && res.status === 201 && res.body) {
+  if (!skipBody && res.status === 201 && res.body) {
     const m = ORDER_RE.exec(res.body);
     if (m) remember({ t: t.id, key, sku, email, id: parseInt(m[1], 10) });
   }
   return res;
 }
 function read(t, e) {
-  http.get(`${BASE}/orders/${e.id}`, { headers: hdrs(t.id), tags: { name: 'GET /orders/{id}', tenant: t.id, tier: t.tier, cls: 'read' },
+  http.get(`${BASE}/orders/${e.id}`, { headers: hdrs(t.id), tags: (t.tags && t.tags.read) || { name: 'GET /orders/{id}', tenant: t.id, tier: t.tier, cls: 'read' },
     responseCallback: CB.read, responseType: 'none', timeout: '10s' });
 }
 function replay(t, e) {
   http.post(`${BASE}/orders`, `{"sku":"plan-${e.sku}","send_email":${e.email}}`, { headers: hdrs(t.id, e.key),
-    tags: { name: 'POST /orders', tenant: t.id, tier: t.tier, cls: 'replay' }, responseCallback: CB.create, responseType: 'none', timeout: '10s' });
+    tags: (t.tags && t.tags.replay) || { name: 'POST /orders', tenant: t.id, tier: t.tier, cls: 'replay' }, responseCallback: CB.create, responseType: 'none', timeout: '10s' });
 }
 function conflict(t, e) {
   http.post(`${BASE}/orders`, `{"sku":"plan-${(e.sku + 1) % 5}","send_email":false}`, { headers: hdrs(t.id, e.key),
-    tags: { name: 'POST /orders', tenant: t.id, tier: t.tier, cls: 'conflict' }, responseCallback: CB.conflict, responseType: 'none', timeout: '10s' });
+    tags: (t.tags && t.tags.conflict) || { name: 'POST /orders', tenant: t.id, tier: t.tier, cls: 'conflict' }, responseCallback: CB.conflict, responseType: 'none', timeout: '10s' });
 }
 function probe(t, e) {
-  const res = http.get(`${BASE}/orders/${e.id}`, { headers: hdrs(t.id), tags: { name: 'GET /orders/{id} probe', tenant: t.id, tier: t.tier, cls: 'probe' },
+  const res = http.get(`${BASE}/orders/${e.id}`, { headers: hdrs(t.id), tags: (t.tags && t.tags.probe) || { name: 'GET /orders/{id} probe', tenant: t.id, tier: t.tier, cls: 'probe' },
     responseCallback: CB.probe, responseType: 'none', timeout: '10s' });
   if (res.status === 200) isolationBreach.add(1);
 }
@@ -179,7 +193,7 @@ const ONBOARD_TENANTS = intEnv('ONBOARD_TENANTS', 500);
 export function onboard() { mixed({ id: tid('o', 1 + Math.floor(Math.random() * ONBOARD_TENANTS), 5), tier: 'onboard' }); }
 
 // ---------- scenarios ----------
-const pre = (rate) => Math.max(20, Math.ceil(rate * 0.03));
+const pre = (rate) => Math.max(40, Math.ceil(rate * 0.08));
 function steadyFleet(execName, holdSeconds) {
   return { executor: 'ramping-arrival-rate', exec: execName, startRate: Math.max(1, Math.round(RATE * 0.1)), timeUnit: '1s',
     preAllocatedVUs: pre(RATE), maxVUs: MAX_VUS,

@@ -5,7 +5,7 @@ param(
 
     [string]$StackName = "argus-go-ec2-bench",
     [string]$Region = "ap-south-1",
-    [string]$Profile = "default",
+    [string]$Profile = $(if ($env:AWS_PROFILE) { $env:AWS_PROFILE } else { "default" }),
     [int]$Rate = 350,
     [int]$DurationSeconds = 3600
 )
@@ -176,7 +176,7 @@ docker ps --filter ancestor=grafana/k6:2.4.0 --format 'container={{.ID}} status=
             throw "LoadGen k6 start failed: $($lRes.StandardErrorContent)"
         }
         Write-Host $lRes.StandardOutputContent.Trim()
-        Write-Host "`nSoak test is running in background! Double-click ec2_soak_watch.bat to monitor." -ForegroundColor Green
+        Write-Host "`nSoak test is running in background! Run '.\deploy\aws\ec2_soak.ps1 -Action watch' to monitor." -ForegroundColor Green
     }
 
     "watch" {
@@ -209,7 +209,7 @@ docker ps --filter ancestor=grafana/k6:2.4.0 --format 'container={{.ID}} status=
             Write-Host $lRes.StandardOutputContent
 
             if ($lRes.StandardOutputContent -match "k6=FINISHED") {
-                Write-Host "k6 soak run has FINISHED! Review the summary above, then run ec2_stack_teardown.bat when ready." -ForegroundColor Green
+                Write-Host "k6 soak run has FINISHED! Review the summary above, then run '.\deploy\aws\ec2_soak.ps1 -Action teardown' when ready." -ForegroundColor Green
                 break
             }
             Start-Sleep -Seconds 15

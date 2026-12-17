@@ -1,10 +1,10 @@
 param(
     [string]$StackName = "argus-edge-backend",
     [string]$Region = "ap-south-1",
-    [string]$Profile = "default",
-    [string]$VpcId = "vpc-REDACTED",
-    [string]$SubnetId = "subnet-REDACTED",
-    [string]$RouteTableId = "rtb-REDACTED",
+    [string]$Profile = $(if ($env:AWS_PROFILE) { $env:AWS_PROFILE } else { "default" }),
+    [string]$VpcId = $env:ARGUS_AWS_VPC_ID,
+    [string]$SubnetId = $env:ARGUS_AWS_SUBNET_ID,
+    [string]$RouteTableId = $env:ARGUS_AWS_ROUTE_TABLE_ID,
     [string]$InstanceType = "m7i-flex.large",
     [string]$AllowedWebOrigin = "*",
     [string]$UpdateCors = "",
@@ -367,8 +367,8 @@ if aws s3 ls s3://$bucket/argus-images.tar.gz >/dev/null 2>&1; then
   rm -f /tmp/argus-images.tar.gz
 else
   docker build -f benchmarks/Dockerfile.python-bench -t argus-python-http-bench:latest .
-  docker build -f go-implementation/benchmarks/Dockerfile.bench -t argus-go-bench:latest go-implementation
-  docker build -f rust-implementation/Dockerfile.bench -t argus-rust-bench:latest .
+  docker build -f go/benchmarks/Dockerfile.bench -t argus-go-bench:latest go
+  docker build -f rust/benchmarks/Dockerfile.bench -t argus-rust-bench:latest .
 fi
 
 docker run -d --name argus-python --network argus-net --restart unless-stopped \

@@ -1,6 +1,3 @@
-const DEFAULT_ORIGIN_BASE_URL = "https://origin.example.com";
-const DEFAULT_PURGE_TOKEN = "REDACTED_PURGE_TOKEN";
-
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -15,10 +12,13 @@ function jsonResponse(payload, status = 200, extraHeaders = {}) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    const originBase = (env && env.ORIGIN_BASE_URL) || DEFAULT_ORIGIN_BASE_URL;
-    const expectedToken = (env && env.PURGE_TOKEN) || DEFAULT_PURGE_TOKEN;
+    const originBase = (env && env.ORIGIN_BASE_URL) || "";
+    const expectedToken = (env && env.PURGE_TOKEN) || "";
 
     if (request.method === "POST" && (url.pathname === "/__purge" || url.pathname === "/__invalidate")) {
+      if (!expectedToken) {
+        return jsonResponse({ error: "PURGE_TOKEN is not configured" }, 503);
+      }
       const providedToken = request.headers.get("x-purge-token") || "";
       if (providedToken !== expectedToken) {
         return jsonResponse({ error: "unauthorized" }, 401);
@@ -71,6 +71,10 @@ export default {
 
     if (request.method !== "GET" && request.method !== "HEAD") {
       return jsonResponse({ error: "method not allowed on edge cache route" }, 405);
+    }
+
+    if (!originBase) {
+      return jsonResponse({ error: "ORIGIN_BASE_URL is not configured" }, 503);
     }
 
     const upstreamUrl = `${originBase}${url.pathname}${url.search}`;

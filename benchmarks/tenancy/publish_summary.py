@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Push half-hourly live checkpoints and completed test verdicts to the Cloudflare Worker."""
-import argparse, csv, datetime, json, os, statistics, sys, urllib.request
+import argparse
+import csv
+import datetime
+import json
+import os
+import statistics
+import urllib.parse
+import urllib.request
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 CF_CFG_PATH = ROOT / "temp" / "tenancy" / "cf_config.json"
@@ -43,7 +51,7 @@ def summarize_tails(be_path, db_path, lg_path):
             for ln in lines[1:]:
                 row = next(csv.reader([ln]))
                 if len(row) == len(hdr):
-                    d = dict(zip(hdr, row))
+                    d = dict(zip(hdr, row, strict=True))
                     if d.get("database") == "argus_forge":
                         pgb_wait.append(float(d.get("cl_waiting", 0)))
         pg = s.get("pg")
@@ -64,6 +72,47 @@ def summarize_tails(be_path, db_path, lg_path):
         "outbox_age_s": round(max(ob_age), 2) if ob_age else 0.0,
     }
 
+def _vm_query_scalar(vm_url: str, expr: str) -> float | None:
+    try:
+        q = urllib.parse.urlencode({"query": expr})
+        req = urllib.request.Request(f"{vm_url.rstrip('/')}/api/v1/query?{q}", headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        res = ((data.get("data") or {}).get("result") or [])
+        if not res:
+            return None
+        val = float(res[0]["value"][1])
+        return round(val, 2) if val == val else None
+    except Exception:
+        return None
+
+
+def summarize_vm(vm_url: str, test_id: str = "") -> dict[str, Any]:
+    run_sel = f'run_id="{test_id}",' if test_id else ""
+    queries = {
+        "be_cpu": '100 * (1 - avg(rate(node_cpu_seconds_total{role="backend",mode="idle"}[1m])))',
+        "db_cpu": '100 * (1 - avg(rate(node_cpu_seconds_total{role="db",mode="idle"}[1m])))',
+        "lg_cpu": '100 * (1 - avg(rate(node_cpu_seconds_total{role="loadgen",mode="idle"}[1m])))',
+        "go_rss_mib": 'max(argus_go_process_resident_memory_bytes) / 1048576',
+        "goroutines": 'max(argus_go_goroutines)',
+        "disk_iops": 'sum(rate(node_disk_reads_completed_total{role="db",device!~"loop.*|.*p[0-9]+$"}[1m]) + rate(node_disk_writes_completed_total{role="db",device!~"loop.*|.*p[0-9]+$"}[1m]))',
+        "pgb_wait": 'sum(pgbouncer_pools_client_waiting_connections{database!="pgbouncer"})',
+        "outbox_pending": 'sum(argus_outbox_count{status="PENDING"})',
+        "outbox_age_s": 'max(argus_outbox_oldest_age_seconds)',
+        "w_p99": f'histogram_quantile(0.99, sum(rate(k6_http_req_duration_milliseconds_bucket{{{run_sel}method="POST",cls!~"replay|conflict|admin"}}[1m])) by (vmrange))',
+    }
+    out: dict[str, Any] = {k: _vm_query_scalar(vm_url, expr) for k, expr in queries.items()}
+    if out.get("outbox_age_s") is None:
+        out["outbox_age_s"] = 0.0
+    if out.get("outbox_pending") is None and out.get("db_cpu") is not None:
+        out["outbox_pending"] = 0
+    if out.get("goroutines") is not None:
+        out["goroutines"] = round(out["goroutines"], 0)
+    if out.get("go_rss_mib") is not None:
+        out["go_rss_mib"] = round(out["go_rss_mib"], 1)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--event", required=True, choices=["session", "checkpoint", "verdict", "teardown", "final_bundle", "reset"])
@@ -77,6 +126,7 @@ def main():
     ap.add_argument("--be-tail", default="")
     ap.add_argument("--db-tail", default="")
     ap.add_argument("--lg-tail", default="")
+    ap.add_argument("--vm-url", default="")
     ap.add_argument("--failsafe-epoch", type=int, default=0)
     ap.add_argument("--cf-config", default="")
     args = ap.parse_args()
@@ -94,7 +144,7 @@ def main():
 
     payload = {
         "kind": args.event,
-        "ts_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "ts_utc": datetime.datetime.now(datetime.UTC).isoformat(),
         "suite": args.suite or None,
         "test_id": args.test or None,
         "note": args.note or None,
@@ -105,7 +155,10 @@ def main():
 
     if args.event == "checkpoint":
         payload["active"] = {"test_id": args.test, "suite": args.suite, "note": args.note}
-        payload["metrics"] = summarize_tails(args.be_tail, args.db_tail, args.lg_tail)
+        if args.vm_url and not (args.be_tail or args.db_tail or args.lg_tail):
+            payload["metrics"] = summarize_vm(args.vm_url, args.test)
+        else:
+            payload["metrics"] = summarize_tails(args.be_tail, args.db_tail, args.lg_tail)
     elif args.event == "verdict" and args.verdict_file and os.path.exists(args.verdict_file):
         v = json.load(open(args.verdict_file, encoding="utf-8"))
         payload["verdict"] = v

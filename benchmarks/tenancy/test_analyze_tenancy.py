@@ -1,8 +1,12 @@
-import json, tempfile, unittest
-from pathlib import Path
+import json
 import sys
+import tempfile
+import unittest
+from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import analyze_tenancy as A
+
 
 class TestAnalyzeTenancy(unittest.TestCase):
     def test_hist_merge_and_jain(self):

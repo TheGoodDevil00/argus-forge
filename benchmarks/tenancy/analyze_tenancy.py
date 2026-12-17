@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Evaluate individual multi-tenancy test verdicts and compile the campaign report."""
-import argparse, csv, io, json, math, os, statistics, sys
+import argparse
+import csv
+import json
+import math
+import os
+import statistics
 from pathlib import Path
 
 B0, RATIO = 0.05, 1.04
@@ -52,7 +57,7 @@ def linear_slope(xs, ys):
     den = sum((x - mx) ** 2 for x in xs)
     if den <= 0:
         return 0.0
-    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=False)) / den
 
 def jain(vals):
     if not vals:
@@ -62,7 +67,10 @@ def jain(vals):
     return (s1 * s1) / (len(vals) * s2) if s2 > 0 else 1.0
 
 def load_json(path, default=None):
-    return json.load(open(path, encoding="utf-8")) if os.path.exists(path) else default
+    if not os.path.exists(path):
+        return default
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
 
 def load_jsonl(path):
     out = []
@@ -85,7 +93,7 @@ def parse_pgb_pools(lines, db_name="argus_forge"):
     for ln in lines[1:]:
         row = next(csv.reader([ln]))
         if len(row) == len(hdr):
-            d = dict(zip(hdr, row))
+            d = dict(zip(hdr, row, strict=True))
             if d.get("database") == db_name:
                 return d
     return None
@@ -127,7 +135,6 @@ def summarize_samplers(tdir, t0, phases, slo, is_pg_pause=False):
     db = load_jsonl(tdir / "db_metrics.jsonl")
     lg = load_jsonl(tdir / "loadgen_metrics.jsonl")
     aud_go = load_json(tdir / "audit_go.json", {}) or {}
-    aud_db = load_json(tdir / "audit_db.json", {}) or {}
     nofile_lim = int(aud_go.get("nofile_limit") or 0)
 
     be_m = slice_samples(be, t0, phases, True)
@@ -451,8 +458,10 @@ def evaluate_test(tdir: Path, slo: dict):
                 g = groups.get(grp)
                 if not g or g.get("n", 0) == 0:
                     continue
-                t_n += g["n"]; t_fail += g["fail"]
-                tot_comp += g["n"]; tot_429 += int((g.get("statuses") or {}).get("429") or 0)
+                t_n += g["n"]
+                t_fail += g["fail"]
+                tot_comp += g["n"]
+                tot_429 += int((g.get("statuses") or {}).get("429") or 0)
                 if g["n"] >= slo["min_samples_individual"]:
                     if g["p95"] > slo[slo_key]["p95_ms"] or g["p99"] > slo[slo_key]["p99_ms"]:
                         failed.append(f"SLO-{slo_key[0].upper()}:{ph_name}:{t_id}:p95={g['p95']},p99={g['p99']}")
