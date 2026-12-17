@@ -44,13 +44,14 @@ See [`python/examples/05_http_asgi_adapter.py`](python/examples/05_http_asgi_ada
 
 ## 5. Mandatory Verification Gates
 
-- Static + unit + conformance + stress (Python): `make lint typecheck arch test stress`
+- Static + unit + conformance + stress (Python): `make lint format-check typecheck arch test stress`
+- Go & Rust & Edge Console gates: `make go-test rust-test web-check`
 - Direct Postgres + Mailpit integration: `make stack-up && ARGUS_RUN_INTEGRATION=1 make integration`
 - PgBouncer transaction-mode verification: run with `ARGUS_TEST_PGBOUNCER=1` against port `6432`.
 
 ## 6. Mandatory Post-Rewrite Benchmark Gate
 
-After adapting Argus Forge to a Python web framework or rewriting it in another language, benchmark against the Python baseline in [`README.md`](README.md) and [`benchmarks/`](benchmarks/README.md) under matching container/CPU limits and Postgres/PgBouncer topology:
+After adapting Argus Forge to a Python web framework or rewriting it in another language, benchmark against the Python baseline in [`docs/benchmarks.md`](docs/benchmarks.md) and [`benchmarks/`](benchmarks/README.md) under matching container/CPU limits and Postgres/PgBouncer topology:
 - Run the component equivalents (`WorkerPool`, bulk/`COPY`, keyset vs. offset pagination, pooled SMTP) and an end-to-end idempotent write + outbox workload.
 - Report `req/s`, `p50`, `p99`, and error rate alongside the **delta (% speedup/regression)** vs. the Python baseline; treat unexpected regressions or error spikes as failed verification.
 

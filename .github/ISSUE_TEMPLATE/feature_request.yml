@@ -1,0 +1,27 @@
+name: Feature or Primitive Proposal
+description: Propose a new backend primitive, spec extension, or language port
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What production backend failure mode or pattern does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: spec
+    attributes:
+      label: Proposed Contract & Invariants
+      description: High-level API shape, error semantics, and which architectural layer (`core`, `resilience`, `concurrency`, `db`, `mail`, `data`) owns it.
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Target Scope
+      options:
+        - label: Spec & Conformance Vectors (`spec/`)
+        - label: Python (`python/`)
+        - label: Go (`go/`)
+        - label: Rust (`rust/`)

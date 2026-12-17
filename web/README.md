@@ -44,8 +44,8 @@ Preview the UI without a backend: <http://127.0.0.1:4173/?demo=1>
 
 | Backend | Run it (existing repo instructions) | Typical API base |
 | --- | --- | --- |
-| Go | `cd go-implementation` then `go run ./examples/httpadapter/cmd` | `http://localhost:8080` |
-| Rust | `cd rust-implementation` then `cargo run --example http_adapter` | `http://127.0.0.1:8080` |
+| Go | `cd go` then `go run ./examples/httpadapter/cmd` | `http://localhost:8080` |
+| Rust | `cd rust` then `cargo run --example http_adapter` | `http://127.0.0.1:8080` |
 | Python | Mount `OrdersApp` from [`python/examples/05_http_asgi_adapter.py`](../python/examples/05_http_asgi_adapter.py) in FastAPI/Litestar/Starlette and run your ASGI server | whatever port your server uses |
 
 All three need the same Postgres/DSN setup they already require. Then start the

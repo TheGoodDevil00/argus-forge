@@ -1,0 +1,36 @@
+name: Bug Report
+description: Report a bug or spec mismatch in Python, Go, Rust, or the Edge Console
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Area
+      options:
+        - Python (`python/`)
+        - Go (`go/`)
+        - Rust (`rust/`)
+        - Specification / Conformance (`spec/`)
+        - Edge Console (`web/`)
+        - Benchmarks / Deploy (`benchmarks/`, `deploy/`)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear summary of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps
+      description: Minimal code snippet, conformance vector, or command to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, language/runtime version, Postgres/PgBouncer version (if applicable).
